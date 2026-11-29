@@ -70,8 +70,12 @@ function extractTgz(archive, destDir) {
 
 function extractZip(archive, destDir) {
   if (process.platform === 'win32') {
+    // Not Expand-Archive: on the GitHub Windows runner, Windows PowerShell 5.1 inherits the PowerShell 7 module path
+    // and loads the PowerShell 7 Archive module, which calls a .NET method that 5.1 does not have
+    // ("Cannot find an overload for ExtractToDirectory"). The .NET class works in both versions.
+    // destDir must be empty: ExtractToDirectory does not overwrite files.
     execSync(
-      `powershell -Command "Expand-Archive -Force -Path '${archive}' -DestinationPath '${destDir}'"`,
+      `powershell -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${archive}', '${destDir}')"`,
       { stdio: 'inherit' }
     );
   } else {
