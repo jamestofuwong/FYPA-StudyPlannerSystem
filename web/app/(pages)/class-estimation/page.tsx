@@ -8,13 +8,19 @@ import ui from './components/ui.module.css';
 import { DataTable } from './components/DataTable';
 import { Step, Tabs, Figure } from './components/Layout';
 import { DEFAULT_CLASS_ESTIMATION_CONFIG } from '../../../../core/shared/types/classEstimation';
+import { NEW_INTAKE_KEY, parseNewIntakeTotal } from '../../../../core/services/classEstimation/newIntakeSetting';
 import type { EstimationPreview } from '../../../../core/services/classEstimation/estimationPreview';
-import { describeAcademicNow } from '../../../../core/services/classEstimation/academicCalendar';
+import { describeAcademicNow, cohortNote, formatIntake } from '../../../../core/services/classEstimation/academicCalendar';
 import {
   parseStoredRetentionRate,
   parseTypedRetentionPercent,
   retentionRateToPercent,
 } from '../../../../core/services/classEstimation/retention';
+import { fs } from '../../../styles/tokens';
+import { useDesign } from '../../../styles/themeProvider';
+import { PageHeader } from '../../../components/common/MeadowBits';
+import UnitLink from '../../../components/common/UnitLink';
+import { ArrowRight, Check, FileSpreadsheet, FileUp, Globe } from 'lucide-react';
 
 /** What /api/class-estimation/preview returns: the preview itself plus the semester it was run for. */
 type PreviewResponse = EstimationPreview & {
@@ -25,10 +31,10 @@ type SessionStatus = 'idle' | 'login-pending' | 'logged-in' | 'login-error';
 type RunStatus = 'idle' | 'running' | 'done' | 'error';
 
 /**
- * Where transcripts come from. Portal and mock both run the scrape flow, mock without a login. Imported
+ * Where transcripts come from. The portal runs the scrape flow and needs a login. Imported
  * reads DPA files instead, which is the path demonstrated to the panel, since scraping is not shown there.
  */
-type SourceId = 'portal' | 'mock' | 'import';
+type SourceId = 'portal' | 'import';
 
 type SourceOption = { id: SourceId; label: string; requiresLogin: boolean; hint: string };
 
@@ -62,6 +68,7 @@ type SavedRun = {
   id: string;
   createdAt: string;
   label: string | null;
+  course: string | null;
   targetYear: number;
   targetSemester: number;
   loadCap: number;
@@ -78,8 +85,10 @@ type SavedRun = {
 type SavedRunDetail = SavedRun & {
   units: Array<{
     unitCode: string;
+    unitName?: string;
     fromNamedPicks: number;
     fromElectives: number;
+    fromFreeElectives: number;
     fromNewIntake: number;
     projected: number;
     headcount: number;
@@ -111,9 +120,13 @@ const PHASE_LABEL: Record<string, string> = {
   audit:       'Fetching degree audit…',
 };
 
+/** Core, major core and prescribed elective seats: everything a student must take, as opposed to a free elective. */
+const neededSeats = (unit: { fromNamedPicks: number; fromElectives: number; fromFreeElectives: number }) =>
+  unit.fromNamedPicks + unit.fromElectives - unit.fromFreeElectives;
+const seats = (n: number) => (n > 0.05 ? (Number.isInteger(n) ? String(n) : n.toFixed(1)) : '–');
+
 /** Where the HoD's retention figure is kept, allowlisted in web/app/api/config/route.ts. */
 const RETENTION_KEY = 'class_estimation_retention_rate';
-const NEW_INTAKE_KEY = 'class_estimation_new_intake';
 
 let _logKey = 0;
 
@@ -127,6 +140,7 @@ const DEFAULT_LOAD_CAP = DEFAULT_CLASS_ESTIMATION_CONFIG.loadCap;
 const SOURCE_NAMES: Record<string, string> = {
   portal: 'the portal',
   import: 'DPA files',
+  // Kept for estimates saved during development from generated students, which may still be listed.
   mock: 'generated test data',
   mixed: 'several sources',
 };
@@ -214,6 +228,8 @@ export default function ClassEstimationPage() {
   const [retention, setRetention] = useState(remembered?.retention ?? '85');
   const [retentionSaved, setRetentionSaved] = useState(false);
   // Brand-new students the HoD expects. They are not in the portal, so there is nothing to derive it from.
+  // New first-year students. The course they belong to is not asked for: it is detected from the students
+  // loaded, since each Head of Department imports only their own course.
   const [newIntake, setNewIntake] = useState(remembered?.newIntake ?? '0');
   const [runs, setRuns] = useState<SavedRun[]>([]);
   const [resultsTab, setResultsTab] = useState<ResultsTab>(remembered?.resultsTab ?? 'units');
@@ -233,8 +249,7 @@ export default function ClassEstimationPage() {
   const [previewError, setPreviewError] = useState<string | null>(remembered?.previewError ?? null);
   const [copied, setCopied] = useState(false);
 
-  const [source, setSource] = useState<SourceId>(remembered?.source ?? 'portal');
-  const [mockAvailable, setMockAvailable] = useState(false);
+  const [source, setSource] = useState<SourceId>(remembered?.source === 'import' ? 'import' : 'portal');
   const [files, setFiles] = useState<File[]>(remembered?.files ?? []);
   const [dragging, setDragging] = useState(false);
   const [importStatus, setImportStatus] = useState<'idle' | 'working' | 'done' | 'error'>(
@@ -276,20 +291,6 @@ export default function ClassEstimationPage() {
     return () => clearInterval(id);
   }, []);
 
-  // Which sources this build offers. Mock is hidden in a production build, so the picker has to ask rather
-  // than assume it is available.
-  useEffect(() => {
-    fetch('/api/class-estimation/run', { method: 'OPTIONS' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!data?.sources) return;
-        setMockAvailable(data.sources.some((s: { id: string }) => s.id === 'mock'));
-        // Only a first visit takes the environment's default; a returning one keeps the source it was on.
-        if (data.default === 'mock' && !remembered) setSource('mock');
-      })
-      .catch(() => { /* leave the picker on portal only */ });
-  }, []);
-
   useEffect(() => {
     // Coming back to the page, the fields already hold what was last typed, which may be newer than what
     // was saved: saving only happens on a run. Loading the saved figures over them would undo that typing.
@@ -308,9 +309,8 @@ export default function ClassEstimationPage() {
     fetch(`/api/config?key=${NEW_INTAKE_KEY}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (typeof data?.value !== 'string' || data.value.trim() === '') return;
-        const stored = Number(data.value);
-        if (Number.isInteger(stored) && stored >= 0) setNewIntake(String(stored));
+        const stored = parseNewIntakeTotal(data?.value);
+        if (stored !== null) setNewIntake(String(stored));
       })
       .catch(() => { /* never set, so zero stands */ });
   }, []);
@@ -457,8 +457,7 @@ export default function ClassEstimationPage() {
     const params = new URLSearchParams();
     if (minId.trim()) params.set('minId', minId.trim());
     if (maxId.trim()) params.set('maxId', maxId.trim());
-    // Only portal and mock run a scrape. Imported records are already in the store.
-    if (source === 'mock') params.set('source', 'mock');
+    // Only the portal runs a scrape. Imported records are already in the store.
     const qs = params.toString();
     const es = new EventSource(`/api/class-estimation/run${qs ? `?${qs}` : ''}`);
     esRef.current = es;
@@ -544,10 +543,11 @@ export default function ClassEstimationPage() {
         .then((res) => setRetentionSaved(res.ok))
         .catch(() => setRetentionSaved(false));
 
-      const intake = Number(newIntake);
+      // An empty box is 0 here, unlike the returning rate: no new students is a real answer.
+      const intake = newIntake.trim() === '' ? 0 : Number(newIntake);
       if (!Number.isInteger(intake) || intake < 0) {
         setPreviewStatus('error');
-        setPreviewError('New students must be a whole number, 0 or more.');
+        setPreviewError('New first-year students must be a whole number, 0 or more.');
         return;
       }
 
@@ -580,21 +580,17 @@ export default function ClassEstimationPage() {
   };
 
   const isLoggedIn = sessionStatus === 'logged-in';
+  // Meadow moves the portal login button from the top bar into the sidebar.
+  const isMeadow = useDesign() === 'meadow';
+  const loginButtonPlace = isMeadow ? 'sidebar' : 'top bar';
   const isRunning  = runStatus === 'running';
 
-  // Mock is only listed when the build actually offers it, so a production panel can never be pointed at
-  // generated students. Only the portal option needs a login, which is the whole reason the other two exist.
+  // Two ways in: the live portal, which needs a login, and DPA files exported from it, which do not.
   const sourceOptions: SourceOption[] = [
     {
       id: 'portal', label: 'Portal', requiresLogin: true,
       hint: 'Reads live transcripts from the student portal. Needs a portal login.',
     },
-    ...(mockAvailable
-      ? [{
-          id: 'mock' as const, label: 'Mock Portal', requiresLogin: false,
-          hint: 'Generated students built from the planners in this system. No login needed.',
-        }]
-      : []),
     {
       id: 'import', label: 'Imported DPA', requiresLogin: false,
       hint: 'Reads DPA files exported from the portal, a folder at a time.',
@@ -659,6 +655,35 @@ export default function ClassEstimationPage() {
     <div className={styles.panel} ref={rootRef}>
 
       {/* ── Page header ─────────────────────────────────────────────────────── */}
+      {isMeadow ? (
+        <>
+          <PageHeader
+            title="Class estimation"
+            description="How many students to expect in each unit next semester, worked out from current students' transcripts."
+            actions={
+              <Link href="/class-estimation/report" className={styles.reportLink}>
+                Head of Department view <ArrowRight aria-hidden="true" />
+              </Link>
+            }
+          />
+          {/* Where the three steps stand, so the next thing to do is obvious before scrolling. */}
+          <nav className={styles.mStepper} aria-label="Estimation steps">
+            {[
+              { n: 1, title: 'Load students', done: loadedCount > 0 && !isRunning, status: isRunning ? 'Reading…' : loadedCount > 0 ? `${loadedCount.toLocaleString()} loaded` : 'Not started' },
+              { n: 2, title: 'Run the estimate', done: Boolean(preview), status: preview ? `For ${preview.target?.label ?? academicNow.label}` : loadedCount > 0 ? 'Ready to run' : 'Needs students' },
+              { n: 3, title: 'Save it', done: runs.length > 0, status: runs.length > 0 ? `${runs.length.toLocaleString()} saved` : 'Nothing saved yet' },
+            ].map((step) => (
+              <a key={step.n} href={`#ce-step-${step.n}`} className={`${styles.mStep} ${step.done ? styles.mStepDone : ''}`}>
+                <span className={styles.mStepNum} aria-hidden="true">{step.done ? <Check /> : step.n}</span>
+                <span className={styles.mStepText}>
+                  <span className={styles.mStepTitle}>{step.title}</span>
+                  <span className={styles.mStepStatus}>{step.status}</span>
+                </span>
+              </a>
+            ))}
+          </nav>
+        </>
+      ) : (
       <div className={styles.header}>
         <div>
           <h1 className={styles.title}>Class Estimation</h1>
@@ -672,9 +697,11 @@ export default function ClassEstimationPage() {
           Head of Department view →
         </Link>
       </div>
+      )}
 
       {/* ── Step 1: load students ────────────────────────────────────────────── */}
       <Step
+        id="ce-step-1"
         number={1}
         title="Load current students"
         explainer="Choose where transcripts come from. Each student's record is read once and kept in memory only, never saved."
@@ -701,7 +728,10 @@ export default function ClassEstimationPage() {
               onClick={() => setSource(option.id)}
               disabled={isRunning || importStatus === 'working'}
             >
-              <span>{option.label}</span>
+              {isMeadow && (
+                <span className={styles.mSourceIcon} aria-hidden="true">{option.id === 'portal' ? <Globe /> : <FileSpreadsheet />}</span>
+              )}
+              <span className={styles.sourceOptionLabel}>{option.label}</span>
               <span className={styles.sourceOptionHint}>{option.hint}</span>
             </button>
           ))}
@@ -717,6 +747,7 @@ export default function ClassEstimationPage() {
               onDragLeave={() => setDragging(false)}
               onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
             >
+              {isMeadow && <FileUp className={styles.mDropIcon} aria-hidden="true" />}
               {files.length === 0
                 ? 'Drag DPA files here, or click to choose. One file per student, or one sheet holding many.'
                 : `${files.length} file(s) ready. Drop more to replace this selection.`}
@@ -783,26 +814,17 @@ export default function ClassEstimationPage() {
           </div>
         )}
 
-        {/* Portal or generated students */}
-        {source !== 'import' && (
+        {/* The live portal */}
+        {source === 'portal' && (
           <div className={styles.subPanel}>
-            {source === 'mock' ? (
-              <div className={styles.statusRow}>
-                <span className={styles.statusDot} style={{ background: 'var(--accent-green)' }} />
-                <span style={{ fontSize: 12, color: 'var(--accent-green)' }}>
-                  Ready · generated test students built from the planners in this system, no login needed
-                </span>
-              </div>
-            ) : (
-              <div className={styles.statusRow}>
-                <span className={styles.statusDot} style={{ background: isLoggedIn ? 'var(--accent-green)' : 'var(--text-muted)' }} />
-                <span style={{ fontSize: 12, color: isLoggedIn ? 'var(--accent-green)' : 'var(--text-muted)' }}>
-                  {isLoggedIn
-                    ? `Connected · ${studentCount.toLocaleString()} students available`
-                    : 'Not connected. Log in to the portal with the button in the top bar first.'}
-                </span>
-              </div>
-            )}
+            <div className={styles.statusRow}>
+              <span className={styles.statusDot} style={{ background: isLoggedIn ? 'var(--accent-green)' : 'var(--text-muted)' }} />
+              <span style={{ fontSize: fs(12), color: isLoggedIn ? 'var(--accent-green)' : 'var(--text-muted)' }}>
+                {isLoggedIn
+                  ? `Connected · ${studentCount.toLocaleString()} students available`
+                  : `Not connected. Log in to the portal with the button in the ${loginButtonPlace} first.`}
+              </span>
+            </div>
 
             <div className={styles.rangeRow}>
               <div className={styles.rangeField}>
@@ -883,15 +905,18 @@ export default function ClassEstimationPage() {
 
       {/* ── Step 2: estimate ─────────────────────────────────────────────────── */}
       <Step
+        id="ce-step-2"
         number={2}
         title="Estimate next semester"
         explainer="Works out which units each loaded student still needs, which of those they can take next semester, and adds them up per unit."
         done={Boolean(preview)}
       >
+        <div className={styles.estimateSetup}>
         <div className={styles.targetRow}>
           <span className={styles.targetLabel}>Estimating for</span>
           <span className={styles.targetValue}>{preview?.target?.label ?? academicNow.label}</span>
           <span className={styles.targetReason}>{preview?.target?.reason ?? academicNow.reason}</span>
+          <span className={styles.targetReason}>{cohortNote(preview?.target?.semester ?? academicNow.next.semester)}</span>
         </div>
 
         <div className={styles.actionRow}>
@@ -903,15 +928,26 @@ export default function ClassEstimationPage() {
               onChange={(e) => setRetention(e.target.value)} disabled={previewStatus === 'loading' || isRunning} />
           </div>
           <div className={styles.rangeField}>
-            <label className={styles.rangeLabel} title="Brand-new first-year students. They are not in the portal yet, so this is entered by hand and placed on the units every first-semester student takes.">
-              New students expected
+            <label
+              className={styles.rangeLabel}
+              title={`Students starting the course in ${preview?.target?.label ?? academicNow.label}, which is the ${(preview?.target?.semester ?? academicNow.next.semester) === 1 ? 'Feb/Mar' : 'Aug/Sept'} intake. They are not in the portal yet, so the number is entered here. It goes in full onto the Year 1, Semester 1 units of that intake's planners, for the course the loaded students belong to. ${(preview?.target?.semester ?? academicNow.next.semester) === 1 ? 'Aug/Sept' : 'Feb/Mar'} starters begin in the other semester and are entered when that semester is estimated. Credit-transfer students are placed by hand.`}
+            >
+              New {(preview?.target?.semester ?? academicNow.next.semester) === 1 ? 'Feb/Mar' : 'Aug/Sept'} intake students
             </label>
-            <input className={styles.rangeInput} type="number" min={0} value={newIntake}
-              onChange={(e) => setNewIntake(e.target.value)} disabled={previewStatus === 'loading' || isRunning} />
+            <input
+              className={styles.rangeInput}
+              type="number"
+              min={0}
+              value={newIntake}
+              placeholder="0"
+              onChange={(e) => setNewIntake(e.target.value)}
+              disabled={previewStatus === 'loading' || isRunning}
+            />
           </div>
           <button className={styles.btnPrimary} disabled={previewStatus === 'loading' || isRunning || loadedCount === 0} onClick={runPreview}>
             {previewStatus === 'loading' ? 'Estimating…' : preview ? 'Estimate again' : 'Run estimate'}
           </button>
+        </div>
         </div>
         {loadedCount === 0 && !preview && <p className={styles.hintText}>Load students in step 1 first.</p>}
         {previewError && <div className={styles.errorBox} style={{ marginTop: 12 }}>{previewError}</div>}
@@ -928,6 +964,32 @@ export default function ClassEstimationPage() {
               <Figure value={needsLook.toLocaleString()} label="Need a look"
                 note={needsLook > 0 ? 'see the Students tab' : 'every student was estimated'} tone={needsLook > 0 ? 'warn' : undefined} />
             </div>
+
+            {/* Which course this batch was worked out to be, and how sure, since nothing in a DPA names it. */}
+            <div className={styles.courseLine}>
+              {s.course.course ? (
+                <>
+                  <span className={styles.courseLabel}>Course</span>
+                  <strong>{s.course.course}</strong>
+                  <span className={styles.muted}>
+                    worked out from the units of {s.course.agreeing.toLocaleString()} of {s.course.students.toLocaleString()} students
+                    {s.course.undetermined > 0 && `; ${s.course.undetermined.toLocaleString()} had no units to go on and follow the batch`}
+                  </span>
+                </>
+              ) : (
+                <span className={styles.warn}>
+                  The loaded students do not point at any one course, so they were matched against every planner and
+                  new first-year students could not be placed.
+                </span>
+              )}
+            </div>
+            {Object.keys(s.course.elsewhere).length > 0 && (
+              <div className={styles.errorBox} style={{ marginTop: 8 }}>
+                This batch looks mixed:{' '}
+                {Object.entries(s.course.elsewhere).map(([name, n]) => `${n.toLocaleString()} student(s) look like ${name}`).join(', ')}.
+                {' '}They were estimated as {s.course.course} students. Check the import holds only one course.
+              </div>
+            )}
 
             <Tabs<ResultsTab>
               active={resultsTab}
@@ -951,13 +1013,13 @@ export default function ClassEstimationPage() {
                 <DataTable
                   rows={s.projectedByUnit}
                   rowKey={(unit) => unit.code}
-                  searchText={(unit) => unit.code}
-                  searchPlaceholder="Find a unit"
+                  searchText={(unit) => `${unit.code} ${s.unitNames?.[unit.code] ?? ''}`}
+                  searchPlaceholder="Find a unit by code or name"
                   initialSort={{ key: 'headcount', direction: 'desc' }}
                   columns={[
-                    { key: 'code', label: 'Unit', width: 'minmax(90px, 1fr)', render: (unit) => <span className={styles.mono}>{unit.code}</span>, sortValue: (unit) => unit.code },
-                    { key: 'named', label: 'Required', hint: 'Students whose planner says they still owe this unit', width: '90px', align: 'right', render: (unit) => unit.fromNamedPicks || '–', sortValue: (unit) => unit.fromNamedPicks },
-                    { key: 'elective', label: 'Elective', hint: 'Shares of students who could choose this as an elective', width: '90px', align: 'right', render: (unit) => (unit.fromElectives > 0 ? unit.fromElectives.toFixed(1) : '–'), sortValue: (unit) => unit.fromElectives },
+                    { key: 'code', label: 'Unit', width: 'minmax(220px, 2.2fr)', render: (unit) => <UnitName code={unit.code} names={s.unitNames} />, sortValue: (unit) => unit.code },
+                    { key: 'needed', label: 'Needed to graduate', hint: 'Seats to keep for students who must take this unit: core and major core they still owe, plus prescribed elective shares. Before the returning rate.', width: '110px', align: 'right', render: (unit) => seats(neededSeats(unit)), sortValue: (unit) => neededSeats(unit) },
+                    { key: 'optional', label: 'Optional', hint: 'Shares of students who could take this as a free elective, so could be asked to switch if the class is full. Before the returning rate.', width: '90px', align: 'right', render: (unit) => seats(unit.fromFreeElectives), sortValue: (unit) => unit.fromFreeElectives },
                     { key: 'new', label: 'New', hint: 'New first-year students, entered by hand', width: '70px', align: 'right', render: (unit) => unit.fromNewIntake || '–', sortValue: (unit) => unit.fromNewIntake },
                     {
                       key: 'headcount', label: 'Headcount', width: '150px', align: 'right', sortValue: (unit) => unit.projected,
@@ -967,9 +1029,8 @@ export default function ClassEstimationPage() {
                     },
                   ]}
                 />
-                {(s.newIntakeCount > 0 || s.newIntake.warnings.length > 0) && (
+                {s.newIntake.warnings.length > 0 && (
                   <div className={styles.previewNotes}>
-                    {s.newIntakeCount > 0 && <div>{s.newIntakeCount} new students placed on {s.newIntake.units.join(', ') || 'no units'}.</div>}
                     {s.newIntake.warnings.map((warning) => <div key={warning}>⚠ {warning}</div>)}
                   </div>
                 )}
@@ -986,11 +1047,11 @@ export default function ClassEstimationPage() {
                 <DataTable
                   rows={s.electiveSeatsByUnit}
                   rowKey={(unit) => unit.code}
-                  searchText={(unit) => unit.code}
+                  searchText={(unit) => `${unit.code} ${s.unitNames?.[unit.code] ?? ''}`}
                   searchPlaceholder="Find an elective"
                   initialSort={{ key: 'expected', direction: 'desc' }}
                   columns={[
-                    { key: 'code', label: 'Unit', width: 'minmax(90px, 1fr)', render: (unit) => <span className={styles.mono}>{unit.code}</span>, sortValue: (unit) => unit.code },
+                    { key: 'code', label: 'Unit', width: 'minmax(220px, 2.2fr)', render: (unit) => <UnitName code={unit.code} names={s.unitNames} />, sortValue: (unit) => unit.code },
                     { key: 'type', label: 'Type', width: '110px', render: (unit) => ELECTIVE_TYPE[unit.category] ?? unit.category, sortValue: (unit) => unit.category },
                     { key: 'popularity', label: 'Taken by', hint: 'Current students who have already passed this unit, which is what the shares are weighted by', width: '90px', align: 'right', render: (unit) => unit.popularity, sortValue: (unit) => unit.popularity },
                     { key: 'expected', label: 'Expected', width: '90px', align: 'right', render: (unit) => <strong className={styles.headcount}>{unit.expectedSeats.toFixed(1)}</strong>, sortValue: (unit) => unit.expectedSeats },
@@ -1034,7 +1095,9 @@ export default function ClassEstimationPage() {
                   columns={[
                     { key: 'student', label: 'Student', width: 'minmax(150px, 1.3fr)', render: (st) => studentLabel(st), sortValue: (st) => st.studentId },
                     { key: 'basis', label: 'Estimated from', width: 'minmax(150px, 1.2fr)', render: (st) => describeBasis(st), sortValue: (st) => st.planner?.majorName ?? st.basis ?? '' },
-                    { key: 'picked', label: 'Predicted units', width: 'minmax(180px, 1.6fr)', render: (st) => (st.picked.length ? st.picked.map((u) => u.code).join(', ') : <span className={styles.muted}>none</span>), sortValue: (st) => st.picked.length },
+                    { key: 'picked', label: 'Predicted units', width: 'minmax(180px, 1.6fr)', render: (st) => (st.picked.length
+                      ? st.picked.map((u, i) => <span key={u.code}>{i > 0 && ', '}<UnitLink code={u.code}>{u.code}</UnitLink></span>)
+                      : <span className={styles.muted}>none</span>), sortValue: (st) => st.picked.length },
                     { key: 'electives', label: 'Elective options', width: '120px', align: 'right', render: (st) => (st.electives.length || <span className={styles.muted}>–</span>), sortValue: (st) => st.electives.length },
                   ]}
                   renderExpanded={(st) => <StudentDetail student={st} loadCap={DEFAULT_LOAD_CAP} />}
@@ -1087,7 +1150,7 @@ export default function ClassEstimationPage() {
                   initialSort={{ key: 'students', direction: 'desc' }}
                   columns={[
                     { key: 'major', label: 'Major', width: 'minmax(160px, 1fr)', render: (p) => p.majorName, sortValue: (p) => p.majorName },
-                    { key: 'intake', label: 'Intake', width: '110px', render: (p) => `${p.intakeYear} S${p.intakeSemester}`, sortValue: (p) => p.intakeYear * 10 + p.intakeSemester },
+                    { key: 'intake', label: 'Intake', width: '150px', render: (p) => formatIntake(p.intakeYear, p.intakeSemester), sortValue: (p) => p.intakeYear * 10 + p.intakeSemester },
                     { key: 'students', label: 'Students', width: '90px', align: 'right', render: (p) => p.students, sortValue: (p) => p.students },
                   ]}
                 />
@@ -1103,9 +1166,10 @@ export default function ClassEstimationPage() {
 
       {/* ── Step 3: save ─────────────────────────────────────────────────────── */}
       <Step
+        id="ce-step-3"
         number={3}
         title="Save the estimate"
-        explainer="Saving records the per-unit figures and the settings behind them, never any student's details, so the Head of Department view and the Excel download can use it later."
+        explainer="Save records of the per-unit figures and their settings."
         done={runs.length > 0}
       >
         <p className={styles.hintText}>
@@ -1115,7 +1179,7 @@ export default function ClassEstimationPage() {
           <div className={styles.rangeField} style={{ flex: 1, minWidth: 180 }}>
             <label className={styles.rangeLabel}>Label (optional)</label>
             <input className={styles.rangeInput} type="text" placeholder="e.g. before the FTES change" value={runLabel}
-              onChange={(e) => setRunLabel(e.target.value)} disabled={savingRun} />
+              maxLength={60} onChange={(e) => setRunLabel(e.target.value)} disabled={savingRun} />
           </div>
           <button className={styles.btnPrimary} disabled={savingRun || loadedCount === 0} onClick={saveRun}>
             {savingRun ? 'Saving…' : 'Save this estimate'}
@@ -1128,11 +1192,12 @@ export default function ClassEstimationPage() {
             <DataTable
               rows={runs}
               rowKey={(run) => run.id}
-              searchText={(run) => `${run.label ?? ''} ${new Date(run.createdAt).toLocaleString()} ${run.source}`}
+              searchText={(run) => `${run.label ?? ''} ${run.course ?? ''} ${new Date(run.createdAt).toLocaleString()} ${run.source}`}
               searchPlaceholder="Find a saved estimate"
               pageSize={5}
               columns={[
-                { key: 'when', label: 'Saved', width: 'minmax(150px, 1.4fr)', render: (run) => <>{new Date(run.createdAt).toLocaleString()}{run.label ? <span className={styles.muted}> · {run.label}</span> : null}</>, sortValue: (run) => run.createdAt },
+                { key: 'when', label: 'Saved', width: 'minmax(150px, 1.4fr)', render: (run) => <>{new Date(run.createdAt).toLocaleString()}{run.label ? <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}> · {run.label}</span> : null}</>, sortValue: (run) => run.createdAt },
+                { key: 'course', label: 'Course', width: 'minmax(130px, 1fr)', render: (run) => (run.course ? shortCourseName(run.course) : <span className={styles.muted}>Not recorded</span>), sortValue: (run) => run.course ?? '' },
                 { key: 'term', label: 'For', width: '80px', render: (run) => `S${run.targetSemester} ${run.targetYear}`, sortValue: (run) => run.targetYear * 10 + run.targetSemester },
                 { key: 'students', label: 'Students', width: '90px', align: 'right', render: (run) => `${run.studentCount.toLocaleString()}${run.newIntake ? ` +${run.newIntake}` : ''}`, sortValue: (run) => run.studentCount },
                 { key: 'returning', label: 'Returning', width: '90px', align: 'right', render: (run) => `${(run.retentionRate * 100).toFixed(0)}%`, sortValue: (run) => run.retentionRate },
@@ -1158,19 +1223,34 @@ export default function ClassEstimationPage() {
 
 // ── Pieces used above ────────────────────────────────────────────────────────
 
+/** "Bachelor of Computer Science" as "Computer Science", to keep the per-course labels short. */
+function shortCourseName(course: string): string {
+  return course.replace(/^Bachelor of\s+/i, '').trim() || course;
+}
+
+/** A unit code with its name beside it, quieter, when the planners give one. */
+function UnitName({ code, names }: { code: string; names?: Record<string, string> }) {
+  const name = names?.[code];
+  return (
+    <span title={name ? `${code} ${name}` : code}>
+      <UnitLink code={code}><span className={styles.mono}>{code}</span></UnitLink>
+      {name && <span className={styles.unitName}> {name}</span>}
+    </span>
+  );
+}
+
 type StudentResult = EstimationPreview['students'][number];
 
 /**
  * The student's ID, plus their name only when it says something the ID does not. Imported DPA files carry no
- * name, so the name falls back to the ID, and generated students are named after theirs; showing both
- * printed the same number twice.
+ * name, so the name falls back to the ID, and showing both printed the same number twice.
  */
 function studentLabel(student: StudentResult): ReactNode {
   const name = student.name?.trim() ?? '';
   const nameAddsSomething = name !== '' && !name.includes(student.studentId);
   return nameAddsSomething
     ? <>{student.studentId} <span className={styles.muted}>{name}</span></>
-    : <>{student.studentId}{/^mock/i.test(name) && <span className={styles.muted}> · generated</span>}</>;
+    : <>{student.studentId}</>;
 }
 
 /** How a student was estimated, in a few words. */
@@ -1196,7 +1276,7 @@ function StudentDetail({ student, loadCap }: { student: StudentResult; loadCap: 
       <div>
         <strong>Estimated from: </strong>
         {student.planner
-          ? `the ${student.planner.majorName} planner for the ${student.planner.intakeYear} semester ${student.planner.intakeSemester} intake, a ${student.planner.matchPct.toFixed(0)}% match with their transcript.`
+          ? `the ${student.planner.majorName} planner for the ${formatIntake(student.planner.intakeYear, student.planner.intakeSemester)}, a ${student.planner.matchPct.toFixed(0)}% match with their transcript.`
           : student.basis === 'commonCore'
             ? 'the units every major shares. They are early enough in the course that their major cannot be told apart yet, so only units certain for any major are counted.'
             : `nothing. No planner fitted their transcript (${student.matchStatus ?? 'no match'}).`}
@@ -1257,12 +1337,12 @@ function SavedRunUnits({ id }: { id: string }) {
       <DataTable
         rows={units}
         rowKey={(unit) => unit.unitCode}
-        searchText={(unit) => unit.unitCode}
+        searchText={(unit) => `${unit.unitCode} ${unit.unitName ?? ''}`}
         searchPlaceholder="Find a unit"
         pageSize={10}
         initialSort={{ key: 'headcount', direction: 'desc' }}
         columns={[
-          { key: 'code', label: 'Unit', width: 'minmax(90px, 1fr)', render: (unit) => <span className={styles.mono}>{unit.unitCode}</span>, sortValue: (unit) => unit.unitCode },
+          { key: 'code', label: 'Unit', width: 'minmax(220px, 2.2fr)', render: (unit) => <UnitName code={unit.unitCode} names={unit.unitName ? { [unit.unitCode]: unit.unitName } : undefined} />, sortValue: (unit) => unit.unitCode },
           { key: 'named', label: 'Required', width: '90px', align: 'right', render: (unit) => unit.fromNamedPicks || '–', sortValue: (unit) => unit.fromNamedPicks },
           { key: 'elective', label: 'Elective', width: '90px', align: 'right', render: (unit) => (unit.fromElectives > 0 ? unit.fromElectives.toFixed(1) : '–'), sortValue: (unit) => unit.fromElectives },
           { key: 'new', label: 'New', width: '70px', align: 'right', render: (unit) => unit.fromNewIntake || '–', sortValue: (unit) => unit.fromNewIntake },

@@ -19,11 +19,13 @@ import {
   isOutsideRecommendedTerm,
 } from './eligibilityEngine';
 import { filterEligibleUnits } from './eligibilityFilter';
-import { rankAndCapUnits } from './unitRanker';
+import { plannerSlotFor, rankAndCapUnits } from './unitRanker';
 import { buildElectivePopularity, splitElectivePicks } from './electiveSplitter';
-import { groupIdenticalStudents, groupingKeyFor, summariseGrouping, type GroupingStats } from './studentGrouping';
+import { failedUnitCodes, groupIdenticalStudents, groupingKeyFor, summariseGrouping, type GroupingStats } from './studentGrouping';
 import { aggregate, totalsFor, type AggregatedUnit, type AggregationTotals } from './aggregationService';
-import { resolveNewIntakeUnits } from './newIntakeResolver';
+import { resolveNewIntakeByCourse } from './newIntakeResolver';
+import { detectBatchCourse, type CourseDetection } from './courseDetector';
+import { courseOf } from './newIntakeResolver';
 import type {
   CandidateUnit,
   ElectiveExpectation,
@@ -90,6 +92,11 @@ export interface StudentPreview {
 }
 
 export interface PreviewSummary {
+  /**
+   * Unit code to unit name, for every unit in the loaded planners, so the page can show what a code is
+   * without a second request. Read off the planners this run already loaded.
+   */
+  unitNames: Record<string, string>;
   targetTerm: 1 | 2;
   loadCap: number;
   students: number;
@@ -135,13 +142,17 @@ export interface PreviewSummary {
   totals: AggregationTotals;
   retentionRate: number;
   newIntakeCount: number;
-  /** The units the new-intake figure was put onto, and anything a reader should know about them. */
+  /** Where the new students were put, and anything a reader should know about it. */
   newIntake: {
+    /** The detected course whose Year 1, Semester 1 units they went onto, or null when none was found. */
+    course: string | null;
     units: string[];
     basedOnIntakeYear: number;
     basedOnIntakeSemester: 1 | 2;
     warnings: string[];
   };
+  /** The course this batch was worked out to belong to, from its students' units. See courseDetector.ts. */
+  course: CourseDetection;
   /** How many students the estimator could not tell apart, and how much work that saved. */
   grouping: GroupingStats;
 }
@@ -156,7 +167,10 @@ export interface PreviewOptions {
   /** The calendar year of the semester being estimated, needed to pick the right planners for new intake. */
   targetYear: number;
   loadCap: number;
-  /** The HoD's own count of new students expected to arrive. Not discounted by retention. */
+  /**
+   * New first-year students, placed on the Year 1, Semester 1 units of the course detected from the batch.
+   * Not discounted by retention.
+   */
   newIntakeCount: number;
   /** Share of students expected back next semester. See retention.ts for why it is one flat figure. */
   retentionRate: number;
@@ -181,6 +195,19 @@ function withOwnIdentity(computed: StudentPreview, record: EstimationRecord): St
   };
 }
 
+/** Every unit name the planners hold, slotted or in an elective group, keyed by code. */
+function unitNamesFrom(planners: Awaited<ReturnType<typeof plannerRepository.getAllPlannersWithUnits>>): Record<string, string> {
+  const names: Record<string, string> = {};
+  const add = (unit: { unit_code: string; unit_name: string } | null | undefined) => {
+    if (unit?.unit_code && unit.unit_name && !names[unit.unit_code]) names[unit.unit_code] = unit.unit_name;
+  };
+  for (const planner of planners) {
+    for (const templateUnit of planner.units) add(templateUnit.unit);
+    for (const group of planner.elective_groups) for (const member of group.units) add(member.unit);
+  }
+  return names;
+}
+
 /**
  * Each student's contributions collected per unit, ready for aggregation. Named picks are whole students,
  * elective shares are fractions. A unit can arrive from either side or both: a named requirement for one
@@ -189,6 +216,7 @@ function withOwnIdentity(computed: StudentPreview, record: EstimationRecord): St
 function contributionsByUnit(students: StudentPreview[]) {
   const named = new Map<string, number>();
   const elective = new Map<string, number>();
+  const free = new Map<string, number>();
 
   for (const student of students) {
     for (const unit of student.picked) {
@@ -196,6 +224,9 @@ function contributionsByUnit(students: StudentPreview[]) {
     }
     for (const expectation of student.electives) {
       elective.set(expectation.code, (elective.get(expectation.code) ?? 0) + expectation.expectedSeats);
+      if (expectation.category === 'freeElective') {
+        free.set(expectation.code, (free.get(expectation.code) ?? 0) + expectation.expectedSeats);
+      }
     }
   }
 
@@ -203,6 +234,7 @@ function contributionsByUnit(students: StudentPreview[]) {
     code,
     fromNamedPicks: named.get(code) ?? 0,
     fromElectives: elective.get(code) ?? 0,
+    fromFreeElectives: free.get(code) ?? 0,
   }));
 }
 
@@ -260,8 +292,15 @@ export async function runEstimationPreview(
 
   const dbPlanners = await plannerRepository.getAllPlannersWithUnits();
   if (dbPlanners.length === 0) throw new Error('No planner templates are loaded, import or sync a planner first');
-  const planners = buildPlannerTemplatesForMatching(dbPlanners);
-  const unitMasterTable = await buildUnitMasterTable();
+
+  // A batch is one course's students, imported by that course's Head of Department. The course is read off the
+  // units on their transcripts, and students are then matched only against that course's planners, so nobody
+  // is compared with another faculty's majors and a student who has passed nothing yet cannot land in the
+  // wrong course. With no course found, every planner is used, as before courses existed.
+  const course = detectBatchCourse(records, dbPlanners);
+  const coursePlanners = course.course ? dbPlanners.filter((planner) => courseOf(planner) === course.course) : dbPlanners;
+  const planners = buildPlannerTemplatesForMatching(coursePlanners);
+  const unitMasterTable = await buildUnitMasterTable(dbPlanners);
 
   // Elective weighting is cohort-wide, so it is counted once over every record before any student is run,
   // not recomputed per student.
@@ -288,12 +327,25 @@ export async function runEstimationPreview(
   // Only worth a database read when there is an intake figure to place. Its warnings matter even when the
   // figure is zero though, so the lookup still runs: a reader should learn the target intake has no planners
   // loaded before they type a number, not after.
-  const newIntakeUnits = await resolveNewIntakeUnits(targetYear, targetTerm);
+  // New first-year students go onto the detected course's Year 1, Semester 1 units.
+  const intakeByCourse = await resolveNewIntakeByCourse(targetYear, targetTerm);
+  const intake = intakeByCourse.find((entry) => entry.course === course.course) ?? null;
+  const intakeWarnings = intake ? [...intake.warnings] : [];
+  if (newIntakeCount > 0 && !intake) {
+    intakeWarnings.push(
+      course.course
+        ? `No planner for ${course.course} has a Year 1, Semester 1 to put new students in, so they are not counted.`
+        : 'The students loaded do not point at any one course, so there is no first semester to put new students '
+          + 'in and they are not counted.',
+    );
+  }
+  const placedCount = intake ? Math.max(0, newIntakeCount) : 0;
 
   const projectedByUnit = aggregate({
     continuing: contributionsByUnit(students),
-    newIntakeUnits: newIntakeUnits.codes,
-    newIntakeCount,
+    newIntakeUnits: intake?.codes ?? [],
+    newIntakeShares: intake?.shares,
+    newIntakeCount: placedCount,
     retentionRate,
   });
 
@@ -333,16 +385,19 @@ export async function runEstimationPreview(
       .sort((a, b) => b.students - a.students || a.code.localeCompare(b.code)),
     electiveSeatsByUnit: sumElectiveSeats(students),
     electiveSeatsUnplaced: students.reduce((sum, s) => sum + s.electiveSeats.unplaced, 0),
+    unitNames: unitNamesFrom(dbPlanners),
     projectedByUnit,
     totals: totalsFor(projectedByUnit),
     retentionRate,
-    newIntakeCount,
+    newIntakeCount: placedCount,
     newIntake: {
-      units: newIntakeUnits.codes,
-      basedOnIntakeYear: newIntakeUnits.basedOnIntakeYear,
-      basedOnIntakeSemester: newIntakeUnits.basedOnIntakeSemester,
-      warnings: newIntakeUnits.warnings,
+      course: intake?.course ?? null,
+      units: intake?.codes ?? [],
+      basedOnIntakeYear: intake?.basedOnIntakeYear ?? targetYear,
+      basedOnIntakeSemester: intake?.basedOnIntakeSemester ?? targetTerm,
+      warnings: intakeWarnings,
     },
+    course,
     grouping: summariseGrouping(groups),
   };
 
@@ -353,7 +408,7 @@ async function previewStudent(
   record: EstimationRecord,
   planners: ReturnType<typeof buildPlannerTemplatesForMatching>,
   unitMasterTable: Awaited<ReturnType<typeof buildUnitMasterTable>>,
-  { targetTerm, loadCap }: PreviewOptions,
+  { targetTerm, targetYear, loadCap }: PreviewOptions,
   electivePopularity: Map<string, number>,
 ): Promise<StudentPreview> {
   const { rawInput } = record;
@@ -387,7 +442,9 @@ async function previewStudent(
       student: rawInput,
       planners,
       unitMasterTable,
-      config: { preferIntakeYear: false },
+      // wilExemptionCount 0: WIL is assumed for every student (it is compulsory), and the planners already leave out
+      // the 2 electives it replaces, so the matcher must not waive 2 more of the free electives they list.
+      config: { preferIntakeYear: false, wilExemptionCount: 0 },
     });
     base.matchStatus = matchResult.payload.status;
 
@@ -445,11 +502,17 @@ async function previewStudent(
       })
       .map((c) => c.code);
 
-    const ranked = await rankAndCapUnits(eligible, resolution.plannerId, loadCap);
+    const ranked = await rankAndCapUnits(eligible, resolution.plannerId, loadCap, {
+      nextSlot: plannerSlotFor(
+        { year: rawInput.intakeYear, semester: rawInput.intakeSemester },
+        { year: targetYear, semester: targetTerm },
+      ),
+      failed: new Set(failedUnitCodes(record)),
+    });
     base.picked = ranked.picked.map((u) => ({
       code: u.code, category: u.category, yearLevel: u.yearLevel, semester: u.semester,
     }));
-    base.droppedByLoadCap = eligible.filter((c) => c.category === 'core' || c.category === 'majorCore').length - ranked.picked.length;
+    base.droppedByLoadCap = eligible.filter((c) => c.poolSlotsRemaining === undefined).length - ranked.picked.length;
     base.poolCandidates = {
       prescribed: ranked.poolCandidates.filter((c) => c.category === 'prescribed').length,
       freeElective: ranked.poolCandidates.filter((c) => c.category === 'freeElective').length,

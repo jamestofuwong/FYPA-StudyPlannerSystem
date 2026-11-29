@@ -4,7 +4,7 @@
 // ============================================================
 
 // ------------------------------------------------------------------
-// Course type - determines which planners are eligible for a student
+// Course type - carried through for display. plannerFilter.ts does not filter on it (see known limitations).
 // ------------------------------------------------------------------
 export type CourseType =
   | "degree"       // e.g. Bachelor of Computer Science (3 years)
@@ -36,6 +36,11 @@ export interface AlgorithmConfig {
   // Planner selection behaviour
   preferIntakeYear: boolean;       // default true
   preferIntakeSemester: boolean;   // default true
+
+  // A major is only named when the student has taken at least one unit that sits on that major's planner and on
+  // no other major's. Core units and shared electives appear on every planner, so a student who has taken only
+  // those cannot be told apart from a student of any other major. Default true.
+  requireMajorEvidence?: boolean;
 }
 
 export const DEFAULT_CONFIG: AlgorithmConfig = {
@@ -50,6 +55,7 @@ export const DEFAULT_CONFIG: AlgorithmConfig = {
   minorUnitThreshold: 3,
   preferIntakeYear: true,
   preferIntakeSemester: true,
+  requireMajorEvidence: true,
 };
 
 // ------------------------------------------------------------------
@@ -83,7 +89,7 @@ export interface UnitMasterEntry {
 // ------------------------------------------------------------------
 export interface RawStudentInput {
   studentID: string;
-  courseType: CourseType;         // determines which planners are eligible for this student
+  courseType: CourseType;         // display only: plannerFilter.ts does not filter on it
   intakeYear: number;
   intakeSemester: 1 | 2;
   currentSemester: 1 | 2;         // used for unit offering availability checks
@@ -130,7 +136,7 @@ export interface PrescribedElectiveCategory {
 export interface PlannerTemplate {
   plannerID: string;
   majorName: string;
-  courseType: CourseType;         // must match student courseType to be eligible
+  courseType: CourseType;         // not used to filter planners, see RawStudentInput.courseType
   intakeYear: number;
   intakeSemester: 1 | 2;
   durationSemesters: number;      // e.g. 6 for 3-year degree

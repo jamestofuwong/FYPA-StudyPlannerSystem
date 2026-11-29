@@ -12,7 +12,8 @@
 // ============================================================
 
 import * as XLSX from 'xlsx-js-style';
-import type { EstimationRunDetail } from '../../db/repositories/estimationRunRepository';
+import type { EstimationRunDetail, EstimationRunUnitRecord } from '../../db/repositories/estimationRunRepository';
+import { formatTerm } from './academicCalendar';
 
 const hex = (h: string) => ({ rgb: h });
 const thin = () => ({ style: 'thin' as const, color: hex('CCCCCC') });
@@ -51,8 +52,11 @@ function applyRow(sheet: XLSX.WorkSheet, row: number, columns: number, cellStyle
 }
 
 function semesterLabel(run: EstimationRunDetail): string {
-  return `Semester ${run.targetSemester}, ${run.targetYear}`;
+  return formatTerm({ year: run.targetYear, semester: run.targetSemester as 1 | 2 });
 }
+
+/** Seats as the page shows them: one decimal, blank when there are none. */
+const seats = (n: number) => (n > 0.05 ? Number(n.toFixed(1)) : '');
 
 /**
  * The figures, one row per unit, largest first.
@@ -62,43 +66,47 @@ function semesterLabel(run: EstimationRunDetail): string {
  * breakdown tells them apart.
  */
 function buildProjectionSheet(run: EstimationRunDetail): XLSX.WorkSheet {
+  // Same split as the page. A run saved before free electives were recorded cannot be split, so all its
+  // elective shares count as needed and Optional says so.
+  const optional = (unit: EstimationRunUnitRecord) => unit.fromFreeElectives ?? 0;
   const rows: unknown[][] = [
-    [`Projected enrolment, ${semesterLabel(run)}`, '', '', '', ''],
-    ['Unit', 'Required', 'Elective', 'New students', 'Projected headcount'],
+    [`Projected enrolment, ${run.course ? `${run.course}, ` : ''}${semesterLabel(run)}`, '', '', '', '', ''],
+    ['Unit', 'Unit name', 'Needed to graduate', 'Optional', 'New', 'Headcount'],
   ];
 
   for (const unit of run.units) {
     rows.push([
       unit.unitCode,
-      unit.fromNamedPicks || '',
-      unit.fromElectives > 0 ? Number(unit.fromElectives.toFixed(2)) : '',
+      unit.unitName ?? '',
+      seats(unit.fromNamedPicks + unit.fromElectives - optional(unit)),
+      unit.fromFreeElectives === undefined ? 'Not recorded' : seats(optional(unit)),
       unit.fromNewIntake || '',
       unit.headcount,
     ]);
   }
 
   rows.push([]);
-  rows.push(['Total', '', '', '', run.units.reduce((sum, unit) => sum + unit.headcount, 0)]);
+  rows.push(['Total', '', '', '', '', run.units.reduce((sum, unit) => sum + unit.headcount, 0)]);
   rows.push([]);
-  rows.push(['Required counts students whose planner says they still owe the unit.']);
-  rows.push(['Elective counts shares of a student spread across the options they could pick, so it is fractional.']);
-  rows.push(['New students is the expected intake, which is not discounted because it is already what you expect to arrive.']);
+  rows.push(['Needed to graduate counts seats for students who must take the unit: core and major core they still owe, plus prescribed elective shares. Before the returning rate.']);
+  rows.push(['Optional counts shares of students who could take it as a free elective, so could be asked to switch if the class is full. Before the returning rate.']);
+  rows.push(['New is the expected intake, which is not discounted because it is already what you expect to arrive.']);
   rows.push(['Each unit is rounded on its own, so the column may not add up to the total exactly.']);
 
   const sheet = XLSX.utils.aoa_to_sheet(rows);
-  sheet['!cols'] = [{ wch: 14 }, { wch: 11 }, { wch: 11 }, { wch: 14 }, { wch: 20 }];
-  sheet['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }];
+  sheet['!cols'] = [{ wch: 14 }, { wch: 42 }, { wch: 20 }, { wch: 13 }, { wch: 8 }, { wch: 12 }];
+  sheet['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } }];
 
-  applyRow(sheet, 0, 5, S.title);
-  applyRow(sheet, 1, 5, S.header);
+  applyRow(sheet, 0, 6, S.title);
+  applyRow(sheet, 1, 6, S.header);
 
   run.units.forEach((unit, index) => {
     const row = index + 2;
-    applyRow(sheet, row, 5, unit.headcount === 0 ? S.rowNone : index % 2 === 0 ? S.row : S.rowAlt);
+    applyRow(sheet, row, 6, unit.headcount === 0 ? S.rowNone : index % 2 === 0 ? S.row : S.rowAlt);
   });
 
   const totalRow = run.units.length + 3;
-  applyRow(sheet, totalRow, 5, S.label);
+  applyRow(sheet, totalRow, 6, S.label);
   for (let row = totalRow + 2; row <= totalRow + 5; row++) applyRow(sheet, row, 1, S.note);
 
   return sheet;
@@ -116,6 +124,7 @@ function buildDetailsSheet(run: EstimationRunDetail): XLSX.WorkSheet {
 
   const rows: unknown[][] = [
     ['How this estimate was produced', ''],
+    ['Course', run.course ?? 'Not recorded'],
     ['Semester estimated', semesterLabel(run)],
     ['Produced on', run.createdAt.toLocaleString()],
     ['Label', run.label ?? ''],
@@ -126,7 +135,7 @@ function buildDetailsSheet(run: EstimationRunDetail): XLSX.WorkSheet {
     ['Where the transcripts came from', sourceLabels[run.source] ?? run.source],
     ['', ''],
     ['Students assumed returning', `${(run.retentionRate * 100).toFixed(0)}%`],
-    ['New students expected', run.newIntake],
+    ['New first-year students', run.newIntake],
     ['Units per student per semester', run.loadCap],
     ['', ''],
     ['Students with no detected major are estimated from the units every major shares, since first-year'],
@@ -140,12 +149,12 @@ function buildDetailsSheet(run: EstimationRunDetail): XLSX.WorkSheet {
   sheet['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 1 } }];
 
   applyRow(sheet, 0, 2, S.title);
-  for (const row of [1, 2, 3, 5, 6, 7, 8, 10, 11, 12]) {
+  for (const row of [1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13]) {
     applyRow(sheet, row, 2, S.row);
     const address = XLSX.utils.encode_cell({ r: row, c: 0 });
     if (sheet[address]) (sheet[address] as { s?: unknown }).s = S.label;
   }
-  for (let row = 14; row <= 17; row++) applyRow(sheet, row, 1, S.note);
+  for (let row = 15; row <= 18; row++) applyRow(sheet, row, 1, S.note);
 
   return sheet;
 }

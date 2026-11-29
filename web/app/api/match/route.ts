@@ -1,28 +1,16 @@
 import { NextResponse } from 'next/server';
-import { runMatchingPipeline } from '../../../../core/services/matching/matchingService';
-import * as plannerRepository from '../../../../core/db/repositories/plannerRepository';
-import type { PlannerTemplate, UnitMasterEntry, CourseType } from '../../../../core/shared/types/matching';
-import { prisma } from '../../../../core/db/client';
+import { runDashboardMatch } from '../../../../core/services/matching/dashboardMatch';
 
-// Priority for resolving a unit's category when it appears in multiple planners.
-// Higher value wins.
-const CATEGORY_PRIORITY: Record<string, number> = {
-  major_core: 5,
-  prescribed_elective: 4,
-  core: 3,
-  elective: 2,
-  wil: 1,
-};
-
-function toMatchingCategory(prismaCategory: string): UnitMasterEntry['category'] | null {
-  switch (prismaCategory) {
-    case 'core':                return 'core';
-    case 'major_core':          return 'majorCore';
-    case 'prescribed_elective': return 'prescribed';
-    case 'elective':            return 'freeElective';
-    case 'wil':                 return 'WIL';
-    default:                    return null; // mpu, etc. excluded from scoring
+/** The fields the matcher reads without a default. Anything else is rejected here instead of failing inside it. */
+function invalidStudent(student: unknown): string | null {
+  if (!student || typeof student !== 'object') return 'Missing student data';
+  const s = student as Record<string, unknown>;
+  if (!Array.isArray(s.completedUnitCodes) || !s.completedUnitCodes.every((c) => typeof c === 'string')) {
+    return 'completedUnitCodes must be a list of unit codes';
   }
+  if (!Number.isInteger(s.intakeYear)) return 'intakeYear must be a whole number';
+  if (s.intakeSemester !== 1 && s.intakeSemester !== 2) return 'intakeSemester must be 1 or 2';
+  return null;
 }
 
 export async function POST(request: Request) {
@@ -30,94 +18,15 @@ export async function POST(request: Request) {
     const body = await request.json();
     const rawStudent = body.student;
 
-    if (!rawStudent) return NextResponse.json({ error: "Missing student data" }, { status: 400 });
+    const invalid = invalidStudent(rawStudent);
+    if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
 
-    const student = {
-      ...rawStudent,
-      courseType: rawStudent.courseType || "degree",
-      currentSemester: rawStudent.currentSemester || 1,
-    };
-
-    // REQ-FUN-610: read user-configured second major threshold from SystemConfig (default 0.70)
-    const thresholdRow = await prisma.systemConfig.findUnique({ where: { key: 'second_major_threshold' } }).catch(() => null);
-    const secondMajorThreshold = thresholdRow ? Math.min(1, Math.max(0, parseFloat(thresholdRow.value))) : 0.70;
-
-    const dbPlanners = await plannerRepository.getAllPlannersWithUnits();
-
-    // Build unitMasterTable from all template units across all planners.
-    // When a unit appears in multiple planners with different categories,
-    // the higher-priority category wins (major_core > prescribed > core > elective > wil).
-    const masterMap = new Map<string, { category: string; priority: number }>();
-    for (const planner of dbPlanners) {
-      for (const tu of planner.units) {
-        if (!tu.unit) continue;
-        const code = tu.unit.unit_code;
-        const priority = CATEGORY_PRIORITY[tu.category] ?? 0;
-        const existing = masterMap.get(code);
-        if (!existing || priority > existing.priority) {
-          masterMap.set(code, { category: tu.category, priority });
-        }
-      }
-    }
-
-    const unitMasterTable: UnitMasterEntry[] = [];
-    for (const [code, entry] of masterMap) {
-      const category = toMatchingCategory(entry.category);
-      if (!category) continue;
-      unitMasterTable.push({ code, name: '', category, creditHours: 12.5, subjectTags: [], requisites: [] });
-    }
-
-    // Map DB planners to the PlannerTemplate shape expected by the matching pipeline.
-    const formattedPlanners: PlannerTemplate[] = dbPlanners.map((p) => ({
-      plannerID: p.id,
-      majorName: p.major?.name ?? '',
-      intakeYear: p.intake_year,
-      intakeSemester: ((p.intake_month ?? 1) >= 7 ? 2 : 1) as 1 | 2,
-      courseType: (p.course_type as CourseType) || 'degree',
-      durationSemesters: p.duration_semesters || 8, 
-      requiredCore: p.units
-        .filter((u) => u.category === 'core' && u.unit)
-        .map((u) => u.unit!.unit_code),
-      requiredMajorCore: new Set(
-        p.units
-          .filter((u) => u.category === 'major_core' && u.unit)
-          .map((u) => u.unit!.unit_code)
-      ),
-      prescribedElectiveCategories: p.elective_groups.map((eg) => ({
-        categoryCode: eg.id,
-        pool: new Set(eg.units.map((egu) => egu.unit.unit_code)),
-        slots: 1,
-      })),
-      freeElectivePool: new Set(
-        p.units
-          .filter((u) => u.category === 'elective' && u.unit)
-          .map((u) => u.unit!.unit_code)
-      ),
-      freeElectiveSlotsRequired: p.units.filter((u) => u.category === 'elective').length,
-    }));
-
-    const result = runMatchingPipeline({
-      student,
-      planners: formattedPlanners,
-      unitMasterTable,
-      config: { preferIntakeYear: false, secondMajorThreshold },
-    });
-
-    const payload = result.payload as any;
-    const graduationCheck = {
-        isEligible: (payload.unmatchedCore?.length === 0) && (payload.totalCredits >= 300),
-        details: {
-            creditsProgress: `${payload.totalCredits} / 300`,
-            missingCount: payload.unmatchedCore?.length || 0,
-            hasFailedUnits: student.completedUnitCodes?.some((u: any) => u.grade === 'F')
-        }
-    };
+    const { data, processingTime } = await runDashboardMatch(rawStudent);
 
     return NextResponse.json({
       success: true,
-      data: result.payload,
-      graduationCheck,
-      processingTime: result.durationMs,
+      data,
+      processingTime,
     });
 
   } catch (error) {

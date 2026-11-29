@@ -29,6 +29,8 @@ export interface ContinuingContribution {
   fromNamedPicks: number;
   /** Fractions of students spread across an elective pool containing this unit. */
   fromElectives: number;
+  /** The part of fromElectives from free electives: optional seats, unlike prescribed ones, which count to graduate. */
+  fromFreeElectives?: number;
 }
 
 export interface AggregationInput {
@@ -41,6 +43,16 @@ export interface AggregationInput {
   newIntakeUnits: string[];
   /** The HoD's own count of new students expected to arrive. Not discounted, see the note above. */
   newIntakeCount: number;
+  /**
+   * Share of the new students expected in each unit, from newIntakeResolver. A unit left out counts in
+   * full, which is every Year 1, Semester 1 unit in the planners loaded so far.
+   */
+  newIntakeShares?: Record<string, number>;
+  /**
+   * New students per course, each placed on its own course's first-semester units. When given, these replace
+   * the single newIntakeUnits / newIntakeCount pair above, which remains for callers with one course.
+   */
+  newIntakeGroups?: Array<{ count: number; codes: string[]; shares?: Record<string, number> }>;
   retentionRate: number;
 }
 
@@ -48,6 +60,8 @@ export interface AggregatedUnit {
   code: string;
   fromNamedPicks: number;
   fromElectives: number;
+  /** The free-elective part of fromElectives. Everything else in the continuing figure is needed to graduate. */
+  fromFreeElectives: number;
   /** Students from the manual new-intake figure, which every new student takes, so it is a whole number. */
   fromNewIntake: number;
   /** The continuing cohort's total before the retention rate. */
@@ -66,14 +80,16 @@ export function roundHeadcount(projected: number): number {
 }
 
 export function aggregate(input: AggregationInput): AggregatedUnit[] {
-  const { continuing, newIntakeUnits, newIntakeCount, retentionRate } = input;
+  const { continuing, newIntakeUnits, newIntakeCount, retentionRate, newIntakeShares = {} } = input;
+  const groups = input.newIntakeGroups
+    ?? [{ count: newIntakeCount, codes: newIntakeUnits, shares: newIntakeShares }];
 
-  const byCode = new Map<string, { fromNamedPicks: number; fromElectives: number; fromNewIntake: number }>();
+  const byCode = new Map<string, { fromNamedPicks: number; fromElectives: number; fromFreeElectives: number; fromNewIntake: number }>();
 
   const entryFor = (code: string) => {
     const existing = byCode.get(code);
     if (existing) return existing;
-    const fresh = { fromNamedPicks: 0, fromElectives: 0, fromNewIntake: 0 };
+    const fresh = { fromNamedPicks: 0, fromElectives: 0, fromFreeElectives: 0, fromNewIntake: 0 };
     byCode.set(code, fresh);
     return fresh;
   };
@@ -82,14 +98,16 @@ export function aggregate(input: AggregationInput): AggregatedUnit[] {
     const entry = entryFor(contribution.code);
     entry.fromNamedPicks += contribution.fromNamedPicks;
     entry.fromElectives += contribution.fromElectives;
+    entry.fromFreeElectives += contribution.fromFreeElectives ?? 0;
   }
 
   // A negative figure would quietly subtract students, and new intake is typed by hand.
-  const intake = Math.max(0, newIntakeCount);
-  if (intake > 0) {
+  for (const group of groups) {
+    const intake = Math.max(0, group.count);
+    if (intake === 0) continue;
     // De-duplicated: the same unit appearing twice in the list must not double the intake on it.
-    for (const code of new Set(newIntakeUnits)) {
-      entryFor(code).fromNewIntake += intake;
+    for (const code of new Set(group.codes)) {
+      entryFor(code).fromNewIntake += intake * (group.shares?.[code] ?? 1);
     }
   }
 
@@ -103,6 +121,7 @@ export function aggregate(input: AggregationInput): AggregatedUnit[] {
         code,
         fromNamedPicks: entry.fromNamedPicks,
         fromElectives: entry.fromElectives,
+        fromFreeElectives: entry.fromFreeElectives,
         fromNewIntake: entry.fromNewIntake,
         continuingBeforeRetention,
         continuingProjected,
