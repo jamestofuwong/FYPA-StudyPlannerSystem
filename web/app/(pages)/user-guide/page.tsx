@@ -38,7 +38,7 @@ const JOBS = [
     steps: [
       'On Major Detection, press Import.',
       'Choose Upload Excel, Add Units or Paste Table.',
-      'Set the intake year and semester, then press Load.',
+      'If the rows have no Term column, use Add Units, or the file is missing the first semester, set the first term on the Intake (fallback) tab (and add the missing units on Add Units). Then press Load.',
     ],
     result: 'It worked when the card says “Imported transcript” and shows the same results as a portal student.',
     link: { href: '/dashboard', label: 'Open Major Detection' },
@@ -262,10 +262,10 @@ function Guide({ classic }: { classic: boolean }) {
               <li><strong>Status</strong> is Complete (finished), Current (studying now) or Future (enrolled for a later semester; the pathway plans it again).</li>
               <li><strong>Grade</strong>: HD, D, C, P and SP are passes. CP is a Conceded Pass. N and SN are fails. A Complete row with no grade counts as passed, for example a credit transfer.</li>
               <li><strong>Earned</strong> is the credit the student got: 0 for a fail or a unit not finished.</li>
-              <li><strong>Term</strong> looks like 2025_SEP_S2 (year, month, then S1 for Feb/Mar or S2 for Aug/Sept). It tells the pathway where the student has got to.</li>
+              <li><strong>Term</strong> looks like 2025_SEP_S2 (year, month, then the student's own semester). The month gives the semester: FEB or MAR is Feb/Mar, AUG or SEP is Aug/Sept. It tells the pathway where the student has got to.</li>
             </ul>
             <Note title="Choose the intake carefully">
-              Intake Sem is the semester the student <em>started</em>: Sem 1 for Feb/Mar and Sem 2 for Aug/Sept. The planners are matched by this, so a wrong intake can match the wrong planner version.
+              The planners are matched by the intake, so a wrong intake can match the wrong planner version. When the Term column is filled in, the intake is read from the earliest term (2024_SEP_S1 is Aug/Sept 2024). Otherwise, and always with Add Units, it comes from the Intake (fallback) tab: pick the student's <em>first term</em> as the Term column would write it. Sem 2 (Feb/Mar) is FEB_S2, so the student started the Aug/Sept before and their first semester is missing. The intake it gives is shown below the fields. If a file is missing the first semester, pick that semester on the Intake (fallback) tab, add its units on Add Units, then load the file: the added units are taken in the chosen term and loaded with the file, so they set the intake.
             </Note>
             <TermsDiagram />
 

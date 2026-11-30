@@ -100,7 +100,7 @@ export const SHOTS: Record<string, Shot> = {
     callouts: [
       { n: 1, label: 'Import', text: 'Opens this panel. Cancel closes it again.', find: { text: 'Import', tag: 'button', xMin: MAIN }, place: 'b' },
       { n: 2, label: 'Three ways in', text: 'Upload Excel reads a file. Add Units lets you type units one by one. Paste Table takes rows copied from Excel or the portal.', find: { text: 'Upload Excel', tag: 'button' }, place: 't' },
-      { n: 3, label: 'Intake year and semester', text: 'When the student started. Sem 1 is the Feb/Mar intake and Sem 2 is the Aug/Sept intake. The planners are matched by this.', find: { text: 'Intake Year' }, place: 'tl' },
+      { n: 3, label: 'Fallback intake', text: 'The first term of the student, used when the file has no Term column and always for Add Units. Sem 2 (Feb/Mar) means FEB_S2: they started the Aug/Sept before. The intake it gives is shown below the fields.', find: { text: 'Intake (fallback)', tag: 'button' }, place: 't' },
       { n: 4, label: 'Results file', text: 'Choose the .xlsx file. Its first sheet needs the column headings listed below the box.', find: { css: 'input[type=file]' }, place: 'l' },
       { n: 5, label: 'Load', text: 'Reads the file and runs the match, exactly as for a portal student.', find: { text: 'Load', tag: 'button' }, place: 't' },
     ],

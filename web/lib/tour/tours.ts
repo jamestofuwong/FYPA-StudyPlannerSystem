@@ -106,9 +106,9 @@ export const TOURS: Tour[] = [
       },
       {
         id: 'intake', path: '/dashboard',
-        target: { text: 'Intake Year' },
-        title: 'Set the intake',
-        text: 'Enter the year and the semester in which the student started. The app uses them to find the correct planner. A wrong intake can select the wrong planner version.',
+        target: { text: 'Intake (fallback)', tag: 'button' },
+        title: 'Check the intake',
+        text: 'With a Term column, the intake is read from the earliest term. Otherwise pick the first term of the student here; the intake it gives shows below. If a file is missing its first semester, pick that term here and add its units on Add Units. They load with the file.',
         missing: 'Press Import first.',
       },
       {
