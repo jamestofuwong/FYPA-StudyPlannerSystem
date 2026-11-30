@@ -12,6 +12,16 @@ import UnitLink from '../../../components/common/UnitLink';
 import { calendarTermFor } from '../../../../core/services/scheduling/customPlannerScheduler';
 import { auditGraduation } from '../../../../core/services/graduation/graduationAudit';
 import { deriveSemesterFromMonth } from '../../../../core/services/classEstimation/scrapedStudentMapper';
+import { earliestSemesterTerm, intakeFromTermCodes, type TermCodeIntake } from '../../../../core/shared/termCode';
+
+// The fallback first term, written like a term code: the month, then the student's own semester. FEB_S2 is a
+// Feb/Mar term that was their Semester 2, so they started the Aug/Sept before it.
+type FirstTermCode = 'FEB_S1' | 'SEP_S1' | 'FEB_S2' | 'SEP_S2';
+const FIRST_TERM_OPTIONS: Array<[FirstTermCode, string]> = [
+  ['FEB_S1', 'Sem 1 (Feb/Mar)'], ['SEP_S1', 'Sem 1 (Aug/Sept)'], ['FEB_S2', 'Sem 2 (Feb/Mar)'], ['SEP_S2', 'Sem 2 (Aug/Sept)'],
+];
+const intakeLabel = (intake: TermCodeIntake) =>
+  `${intake.semester === 1 ? 'Feb/Mar' : 'Aug/Sept'} ${intake.year}${intake.startedPreviousSeptember ? ' (the first semester is missing)' : ''}`;
 import { monthsOf } from '../pathway/terms';
 import type { ScrapedStudent, ScrapedCourseListItem } from '../../../../core/shared/types/student';
 
@@ -29,7 +39,7 @@ import { Badge, InlineCode, ProgressBar, type BadgeClass } from '../../../compon
 import MinorProgressCard from '../../../components/common/MinorProgressCard';
 import { PageHeader, StateCard } from '../../../components/common/MeadowBits';
 import { useDesign } from '../../../styles/themeProvider';
-import { Download, GraduationCap, Lock, Search, TriangleAlert, X } from 'lucide-react';
+import { Download, GraduationCap, Info, Lock, Search, TriangleAlert, X } from 'lucide-react';
 import { colWidth, fs, labelCase, radius, tracking } from '../../../styles/tokens';
 
 
@@ -82,10 +92,12 @@ export default function DashboardPage() {
   const [selectedStudentName, setSelectedStudentName] = useState('');
   const suggestionsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showImportPanel, setShowImportPanel] = useState(false);
-  const [importMode, setImportMode] = useState<'xlsx' | 'manual' | 'paste'>('xlsx');
+  const [importMode, setImportMode] = useState<'xlsx' | 'intake' | 'manual' | 'paste'>('xlsx');
   const [importFile, setImportFile] = useState<File | null>(null);
-  const [importIntakeYear, setImportIntakeYear] = useState(new Date().getFullYear());
-  const [importIntakeSem, setImportIntakeSem] = useState<1 | 2>(1);
+  const [importFirstTermYear, setImportFirstTermYear] = useState(new Date().getFullYear());
+  const [importFirstTerm, setImportFirstTerm] = useState<FirstTermCode>('FEB_S1');
+  // Read exactly like a Term column code, so the fallback and the file cannot disagree on what a term means.
+  const fallbackIntake = intakeFromTermCodes([`${importFirstTermYear}_${importFirstTerm}`])!;
   const [manualUnits, setManualUnits] = useState<ScrapedCourseListItem[]>([]);
   const [manualUnitForm, setManualUnitForm] = useState({ courseId: '', courseTitle: '', credits: '', grade: '', term: '', status: 'Complete' });
   const [unitSuggestions, setUnitSuggestions] = useState<{ unit_code: string; unit_name: string }[]>([]);
@@ -436,29 +448,7 @@ export default function DashboardPage() {
         return;
       }
       const { courseList } = await res.json();
-
-      const creditsCompleted = courseList
-        .filter((c: any) => c.status === 'Complete')
-        .reduce((sum: number, c: any) => sum + (c.creditsEarned || 0), 0);
-      const scheduledCredits = courseList
-        .filter((c: any) => c.status === 'Current')
-        .reduce((sum: number, c: any) => sum + (c.credits || 0), 0);
-
-      const intakeMonth = importIntakeSem === 1 ? 2 : 8;
-      const enrollmentDate = `01/${String(intakeMonth).padStart(2, '0')}/${importIntakeYear}`;
-
-      const student: ScrapedStudent = {
-        course:           '',
-        status:           'Active',
-        cgpa:             0,
-        creditsRequired:  0,
-        creditsCompleted,
-        gradeLevel:       '',
-        enrollmentDate,
-        graduationDate:   null,
-        scheduledCredits,
-        courseList,
-      };
+      const student = buildStudentFromCourseList(withAddedUnits(courseList));
 
       setIsImported(true);
       setDataSource('import_xlsx');
@@ -515,6 +505,54 @@ export default function DashboardPage() {
     setManualUnits((prev) => prev.filter((_, i) => i !== index));
   };
 
+  // Term codes on the rows beat the fallback fields, because they state the intake outright: 2024_SEP_S1 is
+  // Aug/Sept 2024. Read the same way as class estimation does. With no readable term, the fields are used.
+  const intakeFor = (courseList: ScrapedCourseListItem[]): TermCodeIntake => {
+    const codes = courseList.map((c) => c.term);
+    const fromTerms = intakeFromTermCodes(codes);
+    if (!fromTerms) return fallbackIntake;
+    const first = earliestSemesterTerm(codes)!;
+    setImportFirstTermYear(first.year);
+    if (first.kind === 'semester') setImportFirstTerm(`${first.month >= 7 ? 'SEP' : 'FEB'}_${first.period}` as FirstTermCode);
+    showToast(`Intake read from the earliest term: ${intakeLabel(fromTerms)}.`, 'info');
+    return fromTerms;
+  };
+
+  // Units typed on Add Units are taken in the fallback first term. That is how a transcript missing its first
+  // semester is completed: add those units here, then load the file, and the earliest term becomes the intake.
+  const fallbackTermCode = `${importFirstTermYear}_${importFirstTerm}`;
+  const firstTermLabel = `${FIRST_TERM_OPTIONS.find(([code]) => code === importFirstTerm)![1]} ${importFirstTermYear}`;
+  const withAddedUnits = (fileRows: ScrapedCourseListItem[]): ScrapedCourseListItem[] => {
+    const inFile = new Set(fileRows.map((row) => row.courseId.toUpperCase()));
+    const added = manualUnits
+      .filter((unit) => !inFile.has(unit.courseId.toUpperCase())) // the file row wins
+      .map((unit) => ({ ...unit, term: unit.term || fallbackTermCode }));
+    return [...added, ...fileRows];
+  };
+
+  // Upload Excel and Paste Table read the intake from the Term column, so the fields are only a fallback.
+  const renderIntakeFields = () => (
+    <div style={{ marginBottom: 12 }}>
+      <ol style={{ fontSize: fs(11), color: 'var(--text-muted)', margin: '0 0 8px', paddingLeft: 18 }}>
+        <li>Used only when the rows have no <strong>Term</strong> column. Otherwise the intake is read from the earliest term.</li>
+        <li>If the file has no first semester: pick that term here, add its units on <strong>Add Units</strong>, then load the file.</li>
+      </ol>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <div>
+          <div style={{ fontSize: fs(10), color: 'var(--text-muted)', textTransform: labelCase, letterSpacing: tracking('0.05em'), marginBottom: 4 }}>First Term Year</div>
+          <input className={`${styles.formInput} ${styles.formInputMono}`} type="number" min={2000} max={2100} value={importFirstTermYear} onChange={(e) => setImportFirstTermYear(parseInt(e.target.value) || new Date().getFullYear())} />
+        </div>
+        <div>
+          <div style={{ fontSize: fs(10), color: 'var(--text-muted)', textTransform: labelCase, letterSpacing: tracking('0.05em'), marginBottom: 4 }}>First Term</div>
+          <select className={styles.enrollSelect} value={importFirstTerm} onChange={(e) => setImportFirstTerm(e.target.value as FirstTermCode)}>
+            {FIRST_TERM_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+          </select>
+        </div>
+      </div>
+      <div style={{ fontSize: fs(11), color: 'var(--text-muted)', marginTop: 6 }}>Intake: {intakeLabel(fallbackIntake)}</div>
+    </div>
+  );
+
   const buildStudentFromCourseList = (courseList: ScrapedCourseListItem[]): ScrapedStudent => {
     const creditsCompleted = courseList
       .filter((c) => c.status === 'Complete')
@@ -522,8 +560,9 @@ export default function DashboardPage() {
     const scheduledCredits = courseList
       .filter((c) => c.status === 'Current')
       .reduce((sum, c) => sum + (c.credits || 0), 0);
-    const intakeMonth = importIntakeSem === 1 ? 2 : 8;
-    const enrollmentDate = `01/${String(intakeMonth).padStart(2, '0')}/${importIntakeYear}`;
+    const intake = intakeFor(courseList);
+    const intakeMonth = intake.semester === 1 ? 2 : 8;
+    const enrollmentDate = `01/${String(intakeMonth).padStart(2, '0')}/${intake.year}`;
     return { course: '', status: 'Active', cgpa: 0, creditsRequired: 0, creditsCompleted, gradeLevel: '', enrollmentDate, graduationDate: null, scheduledCredits, courseList };
   };
 
@@ -534,7 +573,7 @@ export default function DashboardPage() {
     setShowPlannerPicker(false); setShowImportPanel(false); setIsImported(false);
     setInternalLoading(true);
     try {
-      const student = buildStudentFromCourseList(manualUnits);
+      const student = buildStudentFromCourseList(withAddedUnits([]));
       setIsImported(true);
       setDataSource('import_manual');
       setScrapedStudent({ student, studentId: 'imported' });
@@ -566,7 +605,7 @@ export default function DashboardPage() {
     setShowPlannerPicker(false); setShowImportPanel(false); setIsImported(false);
     setInternalLoading(true);
     try {
-      const student = buildStudentFromCourseList(courseList);
+      const student = buildStudentFromCourseList(withAddedUnits(courseList));
       setIsImported(true);
       setDataSource('import_paste');
       setScrapedStudent({ student, studentId: 'imported' });
@@ -852,27 +891,37 @@ export default function DashboardPage() {
         <div className={styles.importPanel}>
           {/* Tab bar */}
           <div style={{ display: 'flex', gap: 4, marginBottom: 12 }}>
-            {(['xlsx', 'manual', 'paste'] as const).map((mode) => (
+            {(['xlsx', 'intake', 'manual', 'paste'] as const).map((mode) => (
               <button key={mode} onClick={() => setImportMode(mode)} style={{ fontSize: fs(11), padding: '3px 10px', borderRadius: radius(3), border: '1px solid var(--panel-border)', background: importMode === mode ? 'var(--interactive, var(--accent-blue, #2563eb))' : 'transparent', color: importMode === mode ? '#fff' : 'var(--text-muted)', cursor: 'pointer', fontWeight: importMode === mode ? 600 : 400 }}>
-                {mode === 'xlsx' ? 'Upload Excel' : mode === 'manual' ? 'Add Units' : 'Paste Table'}
+                {mode === 'xlsx' ? 'Upload Excel' : mode === 'intake' ? 'Intake (fallback)' : mode === 'manual' ? 'Add Units' : 'Paste Table'}
               </button>
             ))}
           </div>
 
-          {/* Shared intake fields */}
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-            <div>
-              <div style={{ fontSize: fs(10), color: 'var(--text-muted)', textTransform: labelCase, letterSpacing: tracking('0.05em'), marginBottom: 4 }}>Intake Year</div>
-              <input className={`${styles.formInput} ${styles.formInputMono}`} type="number" min={2000} max={2100} value={importIntakeYear} onChange={(e) => setImportIntakeYear(parseInt(e.target.value) || new Date().getFullYear())} />
+          {/* Tab: Intake (fallback). Used for rows with no Term column, and always for Add Units */}
+          {importMode === 'intake' && (
+            <>
+              {renderIntakeFields()}
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                <button className={styles.btnSecondary} onClick={() => setShowImportPanel(false)}>Cancel</button>
+              </div>
+            </>
+          )}
+
+          {/* Add Units has no terms, so it always uses the fallback intake: say which one */}
+          {importMode === 'manual' && (
+            <div style={{ fontSize: fs(11), color: 'var(--text-muted)', marginBottom: 12 }}>
+              <div style={{ marginBottom: 4 }}>
+                Units added here are taken in{' '}
+                <strong style={{ color: 'var(--text-primary)', background: 'var(--card-bg)', border: '1px solid var(--panel-border)', borderRadius: radius(3), padding: '1px 6px' }}>{firstTermLabel}</strong>
+                {' '}· intake {intakeLabel(fallbackIntake)}
+              </div>
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                <li>To change the term, use the <strong>Intake (fallback)</strong> tab.</li>
+                <li>Load them here on their own, or with a file on <strong>Upload Excel</strong> or <strong>Paste Table</strong>.</li>
+              </ul>
             </div>
-            <div>
-              <div style={{ fontSize: fs(10), color: 'var(--text-muted)', textTransform: labelCase, letterSpacing: tracking('0.05em'), marginBottom: 4 }}>Intake Sem</div>
-              <select className={styles.enrollSelect} value={importIntakeSem} onChange={(e) => setImportIntakeSem(parseInt(e.target.value) as 1 | 2)}>
-                <option value={1}>Sem 1</option>
-                <option value={2}>Sem 2</option>
-              </select>
-            </div>
-          </div>
+          )}
 
           {/* Tab: Upload Excel */}
           {importMode === 'xlsx' && (
@@ -886,6 +935,21 @@ export default function DashboardPage() {
                   {' '}(and optionally <strong>Course Title</strong>, <strong>Grade</strong> and <strong>Term</strong>). Column order does not matter.
                 </div>
               </div>
+              {manualUnits.length === 0 && (
+                <div style={{ fontSize: fs(11), color: 'var(--text-muted)', marginBottom: 10 }}>
+                  <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 4, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
+                  File has no first semester?{' '}
+                  <button type="button" onClick={() => setImportMode('intake')} style={{ background: 'none', border: 'none', padding: 0, color: 'var(--interactive, var(--accent-blue, #2563eb))', textDecoration: 'underline', cursor: 'pointer', fontSize: 'inherit' }}>
+                    Go to Intake (fallback)
+                  </button>
+                  {' '}to pick it, then add its units on Add Units.
+                </div>
+              )}
+              {manualUnits.length > 0 && (
+                <div style={{ fontSize: fs(11), color: 'var(--text-muted)', marginBottom: 10 }}>
+                  Also loads {manualUnits.length} unit{manualUnits.length !== 1 ? 's' : ''} from Add Units, taken in {firstTermLabel}.
+                </div>
+              )}
               <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                 <button className={styles.btnSecondary} onClick={() => setShowImportPanel(false)}>Cancel</button>
                 <button className={styles.btnPrimary} onClick={handleImport} disabled={!importFile}>Load</button>
@@ -971,6 +1035,11 @@ export default function DashboardPage() {
                 />
                 <div style={{ fontSize: fs(10), color: 'var(--text-muted)', marginTop: 4 }}>Header row is auto-skipped. Empty Grade and Term cells are allowed.</div>
               </div>
+              {manualUnits.length > 0 && (
+                <div style={{ fontSize: fs(11), color: 'var(--text-muted)', marginBottom: 10 }}>
+                  Also loads {manualUnits.length} unit{manualUnits.length !== 1 ? 's' : ''} from Add Units, taken in {firstTermLabel}.
+                </div>
+              )}
               <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                 <button className={styles.btnSecondary} onClick={() => setShowImportPanel(false)}>Cancel</button>
                 <button className={styles.btnPrimary} onClick={handleImportPaste} disabled={!pasteText.trim()}>Load</button>

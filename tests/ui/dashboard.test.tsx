@@ -310,11 +310,25 @@ describe('Dashboard', () => {
     render(<ToastProvider><PortalAuthProvider><ScraperProvider><StudentSessionProvider><DashboardPage /></StudentSessionProvider></ScraperProvider></PortalAuthProvider></ToastProvider>);
     
     fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
+    // Upload Excel points to the fallback tab for a file with no first semester.
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Intake (fallback)' }));
     
-    const semSelect = screen.getByDisplayValue('Sem 1');
-    fireEvent.change(semSelect, { target: { value: '2' } });
-    
-    expect(semSelect).toHaveValue('2');
+    const termSelect = screen.getByDisplayValue('Sem 1 (Feb/Mar)');
+    fireEvent.change(screen.getByDisplayValue(String(new Date().getFullYear())), { target: { value: '2025' } });
+
+    // Read like the term codes: each first term gives the intake the matching code would.
+    const cases: Array<[string, RegExp]> = [
+      ['FEB_S1', /Intake: Feb\/Mar 2025$/],
+      ['SEP_S1', /Intake: Aug\/Sept 2025$/],
+      ['FEB_S2', /Intake: Aug\/Sept 2024 \(the first semester is missing\)/],
+      // SEP_S2 stays Aug/Sept: older exports write an Aug/Sept intake that way, so it is not shifted.
+      ['SEP_S2', /Intake: Aug\/Sept 2025$/],
+    ];
+    for (const [code, intake] of cases) {
+      fireEvent.change(termSelect, { target: { value: code } });
+      expect(termSelect).toHaveValue(code);
+      expect(screen.getByText(intake)).toBeInTheDocument();
+    }
   });
 
   test('Dashboard manual import uses unit suggestions and prevents duplicate codes', async () => {
@@ -474,6 +488,79 @@ describe('Dashboard', () => {
       expect(screen.getByText(/Ranked Planners/i)).toBeInTheDocument();
       expect(screen.getByText(/12\.5 credits this term/i)).toBeInTheDocument();
     }, { timeout: 5000 });
+  });
+
+  // The Term column beats the Intake fields: 2024_SEP_S1 is an Aug/Sept 2024 start even with Sem 1 left selected.
+  test('Dashboard paste import reads the intake from the Term column', async () => {
+    let matchBody: any = null;
+    (global.fetch as jest.Mock).mockImplementation((url: string, options?: RequestInit) => {
+      if (url.includes('/api/match')) {
+        matchBody = JSON.parse(String(options?.body));
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: { rankedPlanners: [] } }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'idle' }) });
+    });
+
+    render(
+      <ToastProvider><PortalAuthProvider><ScraperProvider>
+        <StudentSessionProvider><DashboardPage /></StudentSessionProvider>
+      </ScraperProvider></PortalAuthProvider></ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Intake (fallback)' }));
+    expect(screen.getByDisplayValue('Sem 1 (Feb/Mar)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Paste Table' }));
+    fireEvent.change(screen.getByPlaceholderText(/COS10003/i), {
+      target: { value: 'COS10009\tIntro\t12.5\t12.5\tComplete\tD\t2024_SEP_S1\nCOS10026\tWeb\t12.5\t0\tCurrent\t\t2025_FEB_S2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+
+    await waitFor(() => expect(matchBody).not.toBeNull());
+    expect(matchBody.student.intakeYear).toBe(2024);
+    expect(matchBody.student.intakeSemester).toBe(2);
+    expect(await screen.findByText(/Intake read from the earliest term: Aug\/Sept 2024/)).toBeInTheDocument();
+  });
+
+  // A DPA missing its first semester: the HoD picks the intake, adds that semester's units, then loads the file.
+  test('Dashboard loads added units with the file, so the added first term sets the intake', async () => {
+    let matchBody: any = null;
+    (global.fetch as jest.Mock).mockImplementation((url: string, options?: RequestInit) => {
+      if (url.includes('/api/match')) {
+        matchBody = JSON.parse(String(options?.body));
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: { rankedPlanners: [] } }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+    });
+
+    render(
+      <ToastProvider><PortalAuthProvider><ScraperProvider>
+        <StudentSessionProvider><DashboardPage /></StudentSessionProvider>
+      </ScraperProvider></PortalAuthProvider></ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Intake (fallback)' }));
+    fireEvent.change(screen.getByDisplayValue(String(new Date().getFullYear())), { target: { value: '2024' } });
+    expect(screen.getByDisplayValue('Sem 1 (Feb/Mar)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Units' }));
+    fireEvent.change(screen.getByPlaceholderText(/BACS2003 or Data Structures/i), { target: { value: 'COS10009' } });
+    fireEvent.click(screen.getByRole('button', { name: '+ Add' }));
+
+    // The file starts at the student's second semester, 2024_SEP_S2. On its own that reads as an Aug/Sept 2024
+    // intake; the added Feb/Mar 2024 unit is earlier, so it sets the intake.
+    fireEvent.click(screen.getByRole('button', { name: 'Paste Table' }));
+    expect(screen.getByText(/Also loads 1 unit from Add Units, taken in Sem 1 \(Feb\/Mar\) 2024/)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/COS10003/i), {
+      target: { value: 'COS10026\tWeb\t12.5\t12.5\tComplete\tD\t2024_SEP_S2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+
+    await waitFor(() => expect(matchBody).not.toBeNull());
+    expect(matchBody.student.intakeYear).toBe(2024);
+    expect(matchBody.student.intakeSemester).toBe(1);
+    expect(matchBody.student.completedUnitCodes).toEqual(expect.arrayContaining(['COS10009', 'COS10026']));
   });
 
   // REQ-SEC-101: student data lives in memory only. A student that an old build left in sessionStorage must not come back.
