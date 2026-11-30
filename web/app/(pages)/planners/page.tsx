@@ -76,7 +76,7 @@ export default function PlannersPage() {
       
       yearMap.get(sem)!.push({
         _id: tu.id,
-        unit_code: tu.unit?.unit_code || '-',
+        unit_code: (dirtyUnits[tu.id]?.unit_code as string | undefined) ?? (tu.unit?.unit_code || (editMode ? '' : '-')),
         unit_name: tu.unit?.unit_name || (tu.category === 'elective' ? 'Elective Slot' : 'Unknown Unit'),
         category: tu.category,
         prerequisite: formatRequisitesForEdit(tu.unit?.requisite_groups),
@@ -106,7 +106,7 @@ export default function PlannersPage() {
       });
     }
     return result;
-  }, [selectedPlanner]);
+  }, [selectedPlanner, dirtyUnits, editMode]);
 
   const handleUnitEdit = (unitId: string, field: string, value: string | number | number[] | null) => {
     if (!unitId) return;
@@ -180,6 +180,9 @@ export default function PlannersPage() {
     }
     setIsSaving(true);
     setSaveMessage('');
+    const filledEmptySlot = Object.entries(dirtyUnits).some(([id, changes]) =>
+      Boolean(changes.unit_code) && selectedPlanner?.units?.some((unit: any) => unit.id === id && !unit.unit)
+    );
     try {
       const requests = Object.entries(dirtyUnits).map(async ([templateUnitId, changes]) => {
         const response = await fetch(`/api/planners/${selectedPlannerId}/template-units`, {
@@ -206,12 +209,22 @@ export default function PlannersPage() {
         })());
       }
       await Promise.all(requests);
+      let refreshed = true;
+      if (filledEmptySlot) {
+        try {
+          const response = await fetch(`/api/planners/${selectedPlannerId}`, { cache: 'no-store' });
+          if (!response.ok) throw new Error('Failed to refresh planner details');
+          setSelectedPlanner(await response.json());
+        } catch {
+          refreshed = false;
+        }
+      }
       setDirtyUnits({});
       setDirtyPlanner({});
       setEditSnapshot(null);
       setEditMode(false);
-      setSaveMessage('');
-      setShowSavedDialog(true);
+      setSaveMessage(refreshed ? '' : 'Changes saved, but planner details could not refresh. Reopen this planner to see the new unit.');
+      setShowSavedDialog(refreshed);
     } catch (error) {
       setSaveMessage(error instanceof Error ? error.message : 'Failed to save changes.');
     } finally {
