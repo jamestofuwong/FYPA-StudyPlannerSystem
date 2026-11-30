@@ -47,8 +47,8 @@ export function formatIntake(year: number, intakeSemester: 1 | 2): string {
 /** Which semester of their own planner each intake is in during a calendar semester. */
 export function cohortNote(semester: 1 | 2): string {
   return semester === 1
-    ? 'Semester 1 for Feb/Mar intakes, Semester 2 for Aug/Sept intakes'
-    : 'Semester 1 for Aug/Sept intakes, Semester 2 for Feb/Mar intakes';
+    ? 'Feb/Mar Semester 1, Aug/Sept Semester 2'
+    : 'Aug/Sept Semester 1, Feb/Mar Semester 2';
 }
 
 /**

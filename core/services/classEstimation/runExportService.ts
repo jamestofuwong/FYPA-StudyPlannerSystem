@@ -37,6 +37,10 @@ const S = {
   rowNone: style('FCE4D6'),
   label:   style('D6E4F0', { bold: true }),
   note:    style('FFFFFF', { italic: true, color: hex('595959') }),
+  /** A value beside its label: left-aligned, so numbers and text line up in one column. */
+  value:   { ...style('FFFFFF'), alignment: { vertical: 'center', horizontal: 'left' } },
+  /** A note that runs across the sheet and wraps instead of spilling past its cell. */
+  noteWrap: { ...style('FFFFFF', { italic: true, color: hex('595959') }), alignment: { vertical: 'top', wrapText: true } },
 };
 
 const SHEETS = {
@@ -88,10 +92,9 @@ function buildProjectionSheet(run: EstimationRunDetail): XLSX.WorkSheet {
   rows.push([]);
   rows.push(['Total', '', '', '', '', run.units.reduce((sum, unit) => sum + unit.headcount, 0)]);
   rows.push([]);
-  rows.push(['Needed to graduate counts seats for students who must take the unit: core and major core they still owe, plus prescribed elective shares. Before the returning rate.']);
-  rows.push(['Optional counts shares of students who could take it as a free elective, so could be asked to switch if the class is full. Before the returning rate.']);
-  rows.push(['New is the expected intake, which is not discounted because it is already what you expect to arrive.']);
-  rows.push(['Each unit is rounded on its own, so the column may not add up to the total exactly.']);
+  rows.push(['Needed to graduate: core and major core units students still owe, plus prescribed elective shares. Before the returning rate.']);
+  rows.push(['Optional: shares of students who may take the unit as a free elective. Before the returning rate.']);
+  rows.push(['New: the new student count, entered manually, placed on the shared units every first-semester student takes.']);
 
   const sheet = XLSX.utils.aoa_to_sheet(rows);
   sheet['!cols'] = [{ wch: 14 }, { wch: 42 }, { wch: 20 }, { wch: 13 }, { wch: 8 }, { wch: 12 }];
@@ -107,7 +110,7 @@ function buildProjectionSheet(run: EstimationRunDetail): XLSX.WorkSheet {
 
   const totalRow = run.units.length + 3;
   applyRow(sheet, totalRow, 6, S.label);
-  for (let row = totalRow + 2; row <= totalRow + 5; row++) applyRow(sheet, row, 1, S.note);
+  for (let row = totalRow + 2; row <= totalRow + 4; row++) applyRow(sheet, row, 1, S.note);
 
   return sheet;
 }
@@ -115,46 +118,57 @@ function buildProjectionSheet(run: EstimationRunDetail): XLSX.WorkSheet {
 /** What the figures were built from. Without this sheet the other one is a list of numbers with no meaning. */
 function buildDetailsSheet(run: EstimationRunDetail): XLSX.WorkSheet {
   const sourceLabels: Record<string, string> = {
-    portal: 'Read from the student portal',
-    import: 'Imported from DPA files',
-    mock: 'Generated test data, NOT real students',
+    portal: 'Portal',
+    import: 'Manual import',
+    mock: 'Test data (not real students)',
     mixed: 'More than one source',
     none: 'No students',
   };
 
-  const rows: unknown[][] = [
-    ['How this estimate was produced', ''],
-    ['Course', run.course ?? 'Not recorded'],
-    ['Semester estimated', semesterLabel(run)],
-    ['Produced on', run.createdAt.toLocaleString()],
-    ['Label', run.label ?? ''],
-    ['', ''],
-    ['Students read', run.studentCount],
-    ['Distinct situations among them', run.groupCount],
-    ['Estimated without a detected major', run.commonCoreCount],
-    ['Where the transcripts came from', sourceLabels[run.source] ?? run.source],
-    ['', ''],
-    ['Students assumed returning', `${(run.retentionRate * 100).toFixed(0)}%`],
-    ['New first-year students', run.newIntake],
-    ['Units per student per semester', run.loadCap],
-    ['', ''],
-    ['Students with no detected major are estimated from the units every major shares, since first-year'],
-    ['units are the same whichever major a student later picks.'],
-    ['The returning-students rate is applied to current students only. The new-student figure is used as'],
-    ['entered, because it already describes who is expected to arrive.'],
+  // Each row is tagged with how it is styled, so a row can be left out without renumbering the styling.
+  type Kind = 'title' | 'section' | 'field' | 'note' | 'gap';
+  const rows: Array<[Kind, ...unknown[]]> = [
+    ['title', 'How this estimate was produced'],
+    ['field', 'Course', run.course ?? 'Not recorded'],
+    ['field', 'Term', semesterLabel(run)],
+    ['field', 'Produced on', run.createdAt.toLocaleString()],
+    ...(run.label ? [['field', 'Label', run.label] as [Kind, ...unknown[]]] : []),
+    ['gap'],
+    ['section', 'Students'],
+    ['field', 'Total students', run.studentCount],
+    ...(run.commonCoreCount > 0 ? [['field', 'Major not known yet', run.commonCoreCount] as [Kind, ...unknown[]]] : []),
+    ['field', 'Imported from', sourceLabels[run.source] ?? run.source],
+    ['gap'],
+    ['section', 'Assumptions'],
+    ['field', 'Assumed to return', `${(run.retentionRate * 100).toFixed(0)}%`],
+    ['field', 'New students', run.newIntake],
+    ['field', 'Units per student', `up to ${run.loadCap}`],
+    ['gap'],
+    ['section', 'Notes'],
+    ['note', 'Assumed to return applies to current students only. New students are counted in full.'],
+    ...(run.commonCoreCount > 0
+      ? [['note', 'Major not known yet: these students are early in the course, so only the units every major shares are counted.'] as [Kind, ...unknown[]]]
+      : []),
+    ['note', 'Elective figures are rough estimates. Check them against real enrolments before setting class sizes.'],
+    ['note', "Use these figures to plan staff and rooms, then check them against the first week's real enrolments."],
   ];
 
-  const sheet = XLSX.utils.aoa_to_sheet(rows);
-  sheet['!cols'] = [{ wch: 36 }, { wch: 40 }];
-  sheet['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 1 } }];
+  const sheet = XLSX.utils.aoa_to_sheet(rows.map(([, ...cells]) => (cells.length ? cells : [''])));
+  sheet['!cols'] = [{ wch: 24 }, { wch: 60 }];
+  sheet['!merges'] = [];
+  sheet['!rows'] = [];
 
-  applyRow(sheet, 0, 2, S.title);
-  for (const row of [1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13]) {
-    applyRow(sheet, row, 2, S.row);
-    const address = XLSX.utils.encode_cell({ r: row, c: 0 });
-    if (sheet[address]) (sheet[address] as { s?: unknown }).s = S.label;
-  }
-  for (let row = 15; row <= 18; row++) applyRow(sheet, row, 1, S.note);
+  rows.forEach(([kind], row) => {
+    const span = () => sheet['!merges']!.push({ s: { r: row, c: 0 }, e: { r: row, c: 1 } });
+    if (kind === 'title') { span(); applyRow(sheet, row, 1, S.title); }
+    if (kind === 'section') { span(); applyRow(sheet, row, 1, S.header); }
+    if (kind === 'note') { span(); applyRow(sheet, row, 1, S.noteWrap); sheet['!rows']![row] = { hpt: 30 }; }
+    if (kind === 'field') {
+      applyRow(sheet, row, 1, S.label);
+      const value = sheet[XLSX.utils.encode_cell({ r: row, c: 1 })] as { s?: unknown } | undefined;
+      if (value) value.s = S.value;
+    }
+  });
 
   return sheet;
 }

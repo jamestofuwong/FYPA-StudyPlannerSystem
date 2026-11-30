@@ -706,11 +706,16 @@
   color: var(--text-secondary);
 }
 
-.tabIntro {
-  margin: 0 0 10px;
+/* Reminders: plain muted text after an info icon, the same as the note above the save button. */
+.tabIntro,
+.reminder {
   font-size: var(--text-body-sm, 12px);
   line-height: 1.55;
-  color: var(--text-secondary);
+  color: var(--text-muted);
+}
+
+.tabIntro {
+  margin: 0 0 10px;
 }
 
 .mono {
@@ -800,11 +805,15 @@
   gap: 10px;
 }
 
+/* Same as the section headings on the Head of Department view. */
 .checksHeading {
-  margin: 6px 0 0;
-  font-size: var(--text-body-sm, 12px);
-  font-weight: 600;
-  color: var(--text-secondary);
+  margin: 20px 0 8px;
+  font-family: var(--font-display, inherit);
+  font-size: var(--section-title-size, 12px);
+  font-weight: var(--section-title-weight, 600);
+  text-transform: var(--label-case, uppercase);
+  letter-spacing: var(--label-tracking, 0.05em);
+  color: var(--section-title-color, var(--text-secondary));
 }
 
 /* How the estimate narrows: owed, then takeable, then predicted. */
@@ -1086,10 +1095,10 @@
   font-size: 13px;
   color: var(--text-secondary);
 }
-:global(html[data-design='meadow']) .tabIntro { font-size: 14px; color: var(--text-muted); max-width: 96ch; margin-bottom: 14px; }
+:global(html[data-design='meadow']) .tabIntro { font-size: 13px; max-width: 96ch; margin-bottom: 14px; }
 :global(html[data-design='meadow']) .chip,
 :global(html[data-design='meadow']) .chipActive { padding: 6px 12px; font-size: 13px; border-radius: 999px; }
-:global(html[data-design='meadow']) .checksHeading { font-family: var(--font-display); font-size: 18px; }
+:global(html[data-design='meadow']) .checksHeading { font-family: var(--font-display); font-size: 20px; }
 :global(html[data-design='meadow']) .funnel > div { border-radius: var(--radius-lg); padding: 14px 16px; }
 :global(html[data-design='meadow']) .funnel em { font-family: var(--font-sans); }
 :global(html[data-design='meadow']) .funnel strong { font-family: var(--font-display); font-size: 26px; font-weight: 800; }

@@ -10,7 +10,7 @@ import { Step, Tabs, Figure } from './components/Layout';
 import { DEFAULT_CLASS_ESTIMATION_CONFIG } from '../../../../core/shared/types/classEstimation';
 import { NEW_INTAKE_KEY, parseNewIntakeTotal } from '../../../../core/services/classEstimation/newIntakeSetting';
 import type { EstimationPreview } from '../../../../core/services/classEstimation/estimationPreview';
-import { describeAcademicNow, cohortNote, formatIntake } from '../../../../core/services/classEstimation/academicCalendar';
+import { describeAcademicNow, cohortNote, formatIntake, formatTerm } from '../../../../core/services/classEstimation/academicCalendar';
 import {
   parseStoredRetentionRate,
   parseTypedRetentionPercent,
@@ -20,7 +20,7 @@ import { fs } from '../../../styles/tokens';
 import { useDesign } from '../../../styles/themeProvider';
 import { PageHeader } from '../../../components/common/MeadowBits';
 import UnitLink from '../../../components/common/UnitLink';
-import { ArrowRight, Check, FileSpreadsheet, FileUp, Globe } from 'lucide-react';
+import { ArrowRight, Check, FileSpreadsheet, FileUp, Globe, Info } from 'lucide-react';
 
 /** What /api/class-estimation/preview returns: the preview itself plus the semester it was run for. */
 type PreviewResponse = EstimationPreview & {
@@ -145,12 +145,6 @@ const SOURCE_NAMES: Record<string, string> = {
   mixed: 'several sources',
 };
 
-const ELECTIVE_TYPE: Record<string, string> = {
-  prescribed: 'Prescribed',
-  freeElective: 'Free',
-  mixed: 'Both',
-};
-
 /**
  * What the page was showing, kept so leaving for the Head of Department view and coming back does not throw
  * the last run away. Next.js unmounts a page on navigation, and every useState below goes with it.
@@ -226,7 +220,6 @@ export default function ClassEstimationPage() {
   // status in the portal to derive it from, so it is an input rather than something inferred. Loaded from
   // and saved to SystemConfig, so a figure they worked out themselves is not retyped every session.
   const [retention, setRetention] = useState(remembered?.retention ?? '85');
-  const [retentionSaved, setRetentionSaved] = useState(false);
   // Brand-new students the HoD expects. They are not in the portal, so there is nothing to derive it from.
   // New first-year students. The course they belong to is not asked for: it is detected from the students
   // loaded, since each Head of Department imports only their own course.
@@ -247,7 +240,6 @@ export default function ClassEstimationPage() {
   );
   const [preview, setPreview] = useState<PreviewResponse | null>(remembered?.preview ?? null);
   const [previewError, setPreviewError] = useState<string | null>(remembered?.previewError ?? null);
-  const [copied, setCopied] = useState(false);
 
   const [source, setSource] = useState<SourceId>(remembered?.source === 'import' ? 'import' : 'portal');
   const [files, setFiles] = useState<File[]>(remembered?.files ?? []);
@@ -520,7 +512,6 @@ export default function ClassEstimationPage() {
   const runPreview = async () => {
     setPreviewStatus('loading');
     setPreviewError(null);
-    setCopied(false);
     try {
       // No term is sent: the route derives it from the date. ?term= exists only as a manual override.
       //
@@ -539,9 +530,7 @@ export default function ClassEstimationPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key: RETENTION_KEY, value: String(rate) }),
-      })
-        .then((res) => setRetentionSaved(res.ok))
-        .catch(() => setRetentionSaved(false));
+      }).catch(() => {});
 
       // An empty box is 0 here, unlike the returning rate: no new students is a real answer.
       const intake = newIntake.trim() === '' ? 0 : Number(newIntake);
@@ -569,16 +558,6 @@ export default function ClassEstimationPage() {
     }
   };
 
-  const copyPreview = async () => {
-    if (!preview) return;
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(preview, null, 2));
-      setCopied(true);
-    } catch {
-      setPreviewError('Could not copy to the clipboard');
-    }
-  };
-
   const isLoggedIn = sessionStatus === 'logged-in';
   // Meadow moves the portal login button from the top bar into the sidebar.
   const isMeadow = useDesign() === 'meadow';
@@ -593,7 +572,7 @@ export default function ClassEstimationPage() {
     },
     {
       id: 'import', label: 'Imported DPA', requiresLogin: false,
-      hint: 'Reads DPA files exported from the portal, a folder at a time.',
+      hint: 'Manual DPA import',
     },
   ];
 
@@ -623,7 +602,7 @@ export default function ClassEstimationPage() {
   const loadFolded = loadedCount > 0 && !isRunning && !loadOpen;
   // Guarded: a response without bySource, from an older server or an error body, must not take the page down.
   const loadedFrom = Object.entries(stored?.bySource ?? {})
-    .map(([k, n]) => `${SOURCE_NAMES[k] ?? k} (${Number(n).toLocaleString()})`)
+    .map(([k]) => SOURCE_NAMES[k] ?? k)
     .join(', ');
 
   const problems = log.filter((entry) => entry.type !== 'done');
@@ -659,7 +638,6 @@ export default function ClassEstimationPage() {
         <>
           <PageHeader
             title="Class estimation"
-            description="How many students to expect in each unit next semester, worked out from current students' transcripts."
             actions={
               <Link href="/class-estimation/report" className={styles.reportLink}>
                 Head of Department view <ArrowRight aria-hidden="true" />
@@ -687,10 +665,6 @@ export default function ClassEstimationPage() {
       <div className={styles.header}>
         <div>
           <h1 className={styles.title}>Class Estimation</h1>
-          <p className={styles.subtitle}>
-            How many students to expect in each unit next semester, worked out from current students&apos;
-            transcripts. Three steps: load the students, run the estimate, save it.
-          </p>
         </div>
         {/* The read-only view of a saved run, without the controls or the per-student detail. */}
         <Link href="/class-estimation/report" className={styles.reportLink}>
@@ -704,7 +678,6 @@ export default function ClassEstimationPage() {
         id="ce-step-1"
         number={1}
         title="Load current students"
-        explainer="Choose where transcripts come from. Each student's record is read once and kept in memory only, never saved."
         done={loadedCount > 0 && !isRunning}
         folded={loadFolded}
         summary={
@@ -908,21 +881,23 @@ export default function ClassEstimationPage() {
         id="ce-step-2"
         number={2}
         title="Estimate next semester"
-        explainer="Works out which units each loaded student still needs, which of those they can take next semester, and adds them up per unit."
         done={Boolean(preview)}
       >
         <div className={styles.estimateSetup}>
         <div className={styles.targetRow}>
           <span className={styles.targetLabel}>Estimating for</span>
           <span className={styles.targetValue}>{preview?.target?.label ?? academicNow.label}</span>
-          <span className={styles.targetReason}>{preview?.target?.reason ?? academicNow.reason}</span>
-          <span className={styles.targetReason}>{cohortNote(preview?.target?.semester ?? academicNow.next.semester)}</span>
+          {/* Full width, so the two short lines sit under the term rather than beside it. */}
+          <div className={styles.targetReason} style={{ flexBasis: '100%' }}>
+            <div><strong style={{ color: 'var(--text-primary)' }}>Current semester:</strong> <span style={{ color: 'var(--text-secondary)' }}>{academicNow.current ? formatTerm(academicNow.current) : 'none (between semesters)'}</span></div>
+            <div><strong style={{ color: 'var(--text-primary)' }}>Next semester:</strong> <span style={{ color: 'var(--text-secondary)' }}>{cohortNote(preview?.target?.semester ?? academicNow.next.semester)}</span></div>
+          </div>
         </div>
 
         <div className={styles.actionRow}>
           <div className={styles.rangeField}>
             <label className={styles.rangeLabel} title="The share of current students you expect to come back. Visa refusals, withdrawals and deferrals all reduce it.">
-              Students returning (%){retentionSaved ? ' · saved' : ''}
+              Students returning (%)
             </label>
             <input className={styles.rangeInput} type="number" min={1} max={100} value={retention}
               onChange={(e) => setRetention(e.target.value)} disabled={previewStatus === 'loading' || isRunning} />
@@ -932,7 +907,11 @@ export default function ClassEstimationPage() {
               className={styles.rangeLabel}
               title={`Students starting the course in ${preview?.target?.label ?? academicNow.label}, which is the ${(preview?.target?.semester ?? academicNow.next.semester) === 1 ? 'Feb/Mar' : 'Aug/Sept'} intake. They are not in the portal yet, so the number is entered here. It goes in full onto the Year 1, Semester 1 units of that intake's planners, for the course the loaded students belong to. ${(preview?.target?.semester ?? academicNow.next.semester) === 1 ? 'Aug/Sept' : 'Feb/Mar'} starters begin in the other semester and are entered when that semester is estimated. Credit-transfer students are placed by hand.`}
             >
-              New {(preview?.target?.semester ?? academicNow.next.semester) === 1 ? 'Feb/Mar' : 'Aug/Sept'} intake students
+              New{' '}
+              <strong style={{ color: 'var(--text-secondary)' }}>
+                {(preview?.target?.semester ?? academicNow.next.semester) === 1 ? 'Feb/Mar' : 'Aug/Sept'}
+              </strong>
+              {' '}intake students
             </label>
             <input
               className={styles.rangeInput}
@@ -960,29 +939,20 @@ export default function ClassEstimationPage() {
               <Figure value={s.totals.headcount.toLocaleString()} label="Enrolments expected"
                 note={`${(s.retentionRate * 100).toFixed(0)}% returning${s.newIntakeCount > 0 ? ` + ${s.newIntakeCount} new` : ''}`} tone="good" />
               <Figure value={unitsRunning.toLocaleString()} label="Units running"
-                note={s.totals.unitsWithNoStudents > 0 ? `${s.totals.unitsWithNoStudents} more expected to draw nobody` : 'every unit draws students'} />
+                note={s.totals.unitsWithNoStudents > 0 ? `${s.totals.unitsWithNoStudents} not offered: no students expected` : 'every unit has students'} />
               <Figure value={needsLook.toLocaleString()} label="Need a look"
-                note={needsLook > 0 ? 'see the Students tab' : 'every student was estimated'} tone={needsLook > 0 ? 'warn' : undefined} />
+                note={needsLook > 0 ? 'see the Students tab' : '✓ every student was estimated'} tone={needsLook > 0 ? 'warn' : undefined} />
             </div>
 
-            {/* Which course this batch was worked out to be, and how sure, since nothing in a DPA names it. */}
-            <div className={styles.courseLine}>
-              {s.course.course ? (
-                <>
-                  <span className={styles.courseLabel}>Course</span>
-                  <strong>{s.course.course}</strong>
-                  <span className={styles.muted}>
-                    worked out from the units of {s.course.agreeing.toLocaleString()} of {s.course.students.toLocaleString()} students
-                    {s.course.undetermined > 0 && `; ${s.course.undetermined.toLocaleString()} had no units to go on and follow the batch`}
-                  </span>
-                </>
-              ) : (
+            {/* Only said when no course could be worked out; nothing in a DPA names it. */}
+            {!s.course.course && (
+              <div className={styles.courseLine}>
                 <span className={styles.warn}>
                   The loaded students do not point at any one course, so they were matched against every planner and
                   new first-year students could not be placed.
                 </span>
-              )}
-            </div>
+              </div>
+            )}
             {Object.keys(s.course.elsewhere).length > 0 && (
               <div className={styles.errorBox} style={{ marginTop: 8 }}>
                 This batch looks mixed:{' '}
@@ -1005,10 +975,8 @@ export default function ClassEstimationPage() {
             {resultsTab === 'units' && (
               <>
                 <p className={styles.tabIntro}>
-                  The estimate, one row per unit. <strong>Required</strong> is students whose planner says they still
-                  owe the unit. <strong>Elective</strong> is shares of students spread over the options they could pick,
-                  so it is fractional. <strong>New</strong> is the new-student figure. <strong>Headcount</strong> is all
-                  three after the returning rate, rounded once at the end. Click a heading to sort.
+                  <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 4, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
+                  Click a heading to sort.
                 </p>
                 <DataTable
                   rows={s.projectedByUnit}
@@ -1024,13 +992,13 @@ export default function ClassEstimationPage() {
                     {
                       key: 'headcount', label: 'Headcount', width: '150px', align: 'right', sortValue: (unit) => unit.projected,
                       render: (unit) => (unit.headcount === 0
-                        ? <span className={styles.muted}>0 · not expected to run</span>
+                        ? <span className={styles.muted}>0 · not offered</span>
                         : <strong className={styles.headcount}>{unit.headcount.toLocaleString()}</strong>),
                     },
                   ]}
                 />
                 {s.newIntake.warnings.length > 0 && (
-                  <div className={styles.previewNotes}>
+                  <div className={styles.errorBox} style={{ marginTop: 14 }}>
                     {s.newIntake.warnings.map((warning) => <div key={warning}>⚠ {warning}</div>)}
                   </div>
                 )}
@@ -1040,9 +1008,8 @@ export default function ClassEstimationPage() {
             {resultsTab === 'electives' && (
               <>
                 <p className={styles.tabIntro}>
-                  Nobody can say which elective a particular student will pick, so each student&apos;s elective places are
-                  shared across every option open to them, weighted by how many current students have already taken it.
-                  Single units are rough; the total across a group of electives is the reliable part.
+                  <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 4, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
+                  Elective figures are rough estimates. Check them against real enrolments before setting class sizes.
                 </p>
                 <DataTable
                   rows={s.electiveSeatsByUnit}
@@ -1052,8 +1019,9 @@ export default function ClassEstimationPage() {
                   initialSort={{ key: 'expected', direction: 'desc' }}
                   columns={[
                     { key: 'code', label: 'Unit', width: 'minmax(220px, 2.2fr)', render: (unit) => <UnitName code={unit.code} names={s.unitNames} />, sortValue: (unit) => unit.code },
-                    { key: 'type', label: 'Type', width: '110px', render: (unit) => ELECTIVE_TYPE[unit.category] ?? unit.category, sortValue: (unit) => unit.category },
                     { key: 'popularity', label: 'Taken by', hint: 'Current students who have already passed this unit, which is what the shares are weighted by', width: '90px', align: 'right', render: (unit) => unit.popularity, sortValue: (unit) => unit.popularity },
+                    { key: 'prescribed', label: 'Prescribed (needed)', hint: 'Shares from students who must pick an elective from this pool to graduate. Counted in Needed to graduate on the Enrolment tab.', width: '120px', align: 'right', render: (unit) => seats(unit.prescribedSeats), sortValue: (unit) => unit.prescribedSeats },
+                    { key: 'free', label: 'Free (optional)', hint: 'Shares from students filling a free elective slot, who could take another unit. Counted in Optional on the Enrolment tab.', width: '110px', align: 'right', render: (unit) => seats(unit.freeSeats), sortValue: (unit) => unit.freeSeats },
                     { key: 'expected', label: 'Expected', width: '90px', align: 'right', render: (unit) => <strong className={styles.headcount}>{unit.expectedSeats.toFixed(1)}</strong>, sortValue: (unit) => unit.expectedSeats },
                   ]}
                   empty="No student has elective places to fill next semester."
@@ -1070,6 +1038,7 @@ export default function ClassEstimationPage() {
             {resultsTab === 'students' && filterCounts && (
               <>
                 <p className={styles.tabIntro}>
+                  <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 4, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
                   Every loaded student and what was predicted for them. Click a student to see why.
                 </p>
                 <DataTable
@@ -1109,7 +1078,8 @@ export default function ClassEstimationPage() {
             {resultsTab === 'checks' && (
               <div className={styles.checks}>
                 <p className={styles.tabIntro}>
-                  How the estimate was narrowed down, and anything worth checking before trusting it.
+                  <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 4, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
+                  How the estimate was narrowed down, and what to check before relying on it.
                 </p>
 
                 <div className={styles.funnel}>
@@ -1117,28 +1087,42 @@ export default function ClassEstimationPage() {
                   <span className={styles.funnelArrow}>→</span>
                   <div><strong>{s.totalEligible.toLocaleString()}</strong><span>can be taken next semester</span><em>running then, prerequisites met</em></div>
                   <span className={styles.funnelArrow}>→</span>
-                  <div><strong>{s.totalPicked.toLocaleString()}</strong><span>predicted</span><em>the earliest ones, up to a normal load</em></div>
+                  <div><strong>{s.totalPicked.toLocaleString()}</strong><span>predicted</span><em>the planner&apos;s next units first, up to a normal load</em></div>
                 </div>
 
-                <div className={styles.previewNotes}>
-                  <div>
-                    Ruled out: {s.ineligibleByReason['not-offered-in-term'].toLocaleString()} not running next semester ·{' '}
+                <ul style={{ margin: '14px 0 0', paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--text-body-sm, 12px)', color: 'var(--text-secondary)' }}>
+                  <li>
+                    <strong>Not predicted:</strong> {s.ineligibleByReason['not-offered-in-term'].toLocaleString()} not running next semester,{' '}
                     {s.ineligibleByReason['requisites-unmet'].toLocaleString()} prerequisites not met yet
-                    {s.ineligibleByReason['not-in-planner'] > 0 && ` · ${s.ineligibleByReason['not-in-planner']} not in the student's planner`}
-                  </div>
-                  {s.eligibleWithoutOfferingData > 0 && (
-                    <div>⚠ {s.eligibleWithoutOfferingData} predicted unit(s) have no offering data, so they were assumed to run every semester.</div>
-                  )}
+                    {s.ineligibleByReason['not-in-planner'] > 0 && `, ${s.ineligibleByReason['not-in-planner'].toLocaleString()} not in the student's planner`}
+                  </li>
                   {s.outsideRecommendedTerm > 0 && (
-                    <div>
-                      {s.outsideRecommendedTerm.toLocaleString()} prediction(s) fall in a semester the student&apos;s planner does not
-                      recommend. Normal for retakes; worth checking if a whole group appears there.
-                    </div>
+                    <li className={styles.reminder} style={{ listStyle: 'none', marginLeft: -18 }}>
+                      <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 4, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
+                      <strong>Outside the planner&apos;s semester:</strong> {s.outsideRecommendedTerm.toLocaleString()} predicted unit(s).
+                      Normal for retakes. Check it if a whole group of students appears there.
+                    </li>
                   )}
-                  {Object.entries(s.mappingWarningCounts).map(([warning, n]) => (
-                    <div key={warning}>{n.toLocaleString()} × {warning}</div>
-                  ))}
-                </div>
+                  {s.eligibleWithoutOfferingData > 0 && (
+                    <li className={styles.warn}>
+                      <strong>No offering data:</strong> {s.eligibleWithoutOfferingData} predicted unit(s) were assumed to run every semester.
+                    </li>
+                  )}
+                  {/* Only the intake notes are worth a reader's time; the other mapping notes are technical defaults. */}
+                  {Object.entries(s.mappingWarningCounts).flatMap(([warning, n]) => {
+                    const count = n.toLocaleString();
+                    if (warning.startsWith('intake read as the previous September')) {
+                      return [<li key={warning}><strong>First semester missing:</strong> {count} student(s) start at a Feb/Mar term labelled S2, so their intake was set to the Aug/Sept before.</li>];
+                    }
+                    if (warning.includes('fell back to enrollmentDate')) {
+                      return [<li key={warning}><strong>No term codes:</strong> {count} student(s), intake taken from their enrolment date.</li>];
+                    }
+                    if (warning.includes('defaulted to the current year')) {
+                      return [<li key={warning} className={styles.warn}><strong>Intake unknown:</strong> {count} student(s) had no term codes or enrolment date and were set to Feb/Mar this year. Check them.</li>];
+                    }
+                    return [];
+                  })}
+                </ul>
 
                 <h3 className={styles.checksHeading}>Majors detected</h3>
                 <DataTable
@@ -1154,10 +1138,6 @@ export default function ClassEstimationPage() {
                     { key: 'students', label: 'Students', width: '90px', align: 'right', render: (p) => p.students, sortValue: (p) => p.students },
                   ]}
                 />
-
-                <div className={styles.actionRow}>
-                  <button className={styles.btnSecondary} onClick={copyPreview}>{copied ? 'Copied' : 'Copy raw data (JSON)'}</button>
-                </div>
               </div>
             )}
           </>
@@ -1169,11 +1149,11 @@ export default function ClassEstimationPage() {
         id="ce-step-3"
         number={3}
         title="Save the estimate"
-        explainer="Save records of the per-unit figures and their settings."
         done={runs.length > 0}
       >
         <p className={styles.hintText}>
-          Saving recalculates on the server from the students loaded now, so load the batch you want recorded first.
+          <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 4, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
+          Load the students you want to record before saving. Saving uses the students loaded now.
         </p>
         <div className={styles.actionRow}>
           <div className={styles.rangeField} style={{ flex: 1, minWidth: 180 }}>
@@ -1198,7 +1178,21 @@ export default function ClassEstimationPage() {
               columns={[
                 { key: 'when', label: 'Saved', width: 'minmax(150px, 1.4fr)', render: (run) => <>{new Date(run.createdAt).toLocaleString()}{run.label ? <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}> · {run.label}</span> : null}</>, sortValue: (run) => run.createdAt },
                 { key: 'course', label: 'Course', width: 'minmax(130px, 1fr)', render: (run) => (run.course ? shortCourseName(run.course) : <span className={styles.muted}>Not recorded</span>), sortValue: (run) => run.course ?? '' },
-                { key: 'term', label: 'For', width: '80px', render: (run) => `S${run.targetSemester} ${run.targetYear}`, sortValue: (run) => run.targetYear * 10 + run.targetSemester },
+                {
+                  key: 'term', label: 'For', width: '170px', sortValue: (run) => run.targetYear * 10 + run.targetSemester,
+                  // The calendar term, then which semester it is for each intake.
+                  render: (run) => {
+                    const semester = run.targetSemester === 2 ? 2 : 1;
+                    return (
+                      <span>
+                        {formatTerm({ year: run.targetYear, semester })}
+                        <span className={styles.muted} style={{ display: 'block', fontSize: '0.85em' }}>
+                          {semester === 1 ? 'Feb/Mar S1 · Aug/Sept S2' : 'Aug/Sept S1 · Feb/Mar S2'}
+                        </span>
+                      </span>
+                    );
+                  },
+                },
                 { key: 'students', label: 'Students', width: '90px', align: 'right', render: (run) => `${run.studentCount.toLocaleString()}${run.newIntake ? ` +${run.newIntake}` : ''}`, sortValue: (run) => run.studentCount },
                 { key: 'returning', label: 'Returning', width: '90px', align: 'right', render: (run) => `${(run.retentionRate * 100).toFixed(0)}%`, sortValue: (run) => run.retentionRate },
                 { key: 'total', label: 'Enrolments', width: '100px', align: 'right', render: (run) => run.totalHeadcount.toLocaleString(), sortValue: (run) => run.totalHeadcount },
@@ -1267,48 +1261,55 @@ const REASON_WORDS: Record<string, string> = {
   'not-in-planner': 'not in their planner',
 };
 
-/** One student's estimate, explained in sentences rather than shown as data. */
+/** One student's estimate as a short list, without the technical detail behind it. */
 function StudentDetail({ student, loadCap }: { student: StudentResult; loadCap: number }) {
   if (student.error) return <div className={styles.bad}>Could not be estimated: {student.error}</div>;
 
+  // Units still owed, grouped by why they were not predicted, so each reason is read once.
+  const notPredicted = new Map<string, string[]>();
+  for (const unit of student.ineligible) {
+    const reason = REASON_WORDS[unit.reason] ?? unit.reason;
+    notPredicted.set(reason, [...(notPredicted.get(reason) ?? []), unit.code]);
+  }
+
   return (
-    <div className={styles.studentDetail}>
-      <div>
+    <ul className={styles.studentDetail} style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <li>
         <strong>Estimated from: </strong>
         {student.planner
-          ? `the ${student.planner.majorName} planner for the ${formatIntake(student.planner.intakeYear, student.planner.intakeSemester)}, a ${student.planner.matchPct.toFixed(0)}% match with their transcript.`
+          ? `${student.planner.majorName} planner, ${formatIntake(student.planner.intakeYear, student.planner.intakeSemester)} (${student.planner.matchPct.toFixed(0)}% match)`
           : student.basis === 'commonCore'
-            ? 'the units every major shares. They are early enough in the course that their major cannot be told apart yet, so only units certain for any major are counted.'
-            : `nothing. No planner fitted their transcript (${student.matchStatus ?? 'no match'}).`}
-      </div>
-      <div><strong>Has passed or is taking: </strong>{student.completedCount} unit(s).</div>
-      <div>
+            ? 'units every major shares (major not known yet)'
+            : 'nothing, no planner fitted their transcript'}
+      </li>
+      <li><strong>Passed or taking: </strong>{student.completedCount} unit{student.completedCount === 1 ? '' : 's'}</li>
+      <li>
         <strong>Predicted next semester: </strong>
-        {student.picked.length ? student.picked.map((u) => u.code).join(', ') : 'nothing they are required to take.'}
-        {student.droppedByLoadCap > 0 && ` ${student.droppedByLoadCap} more could be taken but were left for later, to keep to a ${loadCap}-unit load.`}
-      </div>
+        {student.picked.length ? student.picked.map((u) => u.code).join(', ') : 'no required units'}
+      </li>
+      {student.droppedByLoadCap > 0 && (
+        <li><strong>Left for later: </strong>{student.droppedByLoadCap} unit{student.droppedByLoadCap === 1 ? '' : 's'}, to keep to {loadCap} units a semester</li>
+      )}
       {student.electives.length > 0 && (
-        <div>
+        <li>
           <strong>Elective options, shared: </strong>
           {student.electives.slice(0, 8).map((e) => `${e.code} (${e.expectedSeats.toFixed(2)})`).join(', ')}
           {student.electives.length > 8 && ` and ${student.electives.length - 8} more`}
-        </div>
+        </li>
       )}
-      {student.ineligible.length > 0 && (
-        <div>
-          <strong>Still owed but not predicted: </strong>
-          {student.ineligible.slice(0, 8).map((u) => `${u.code}, ${REASON_WORDS[u.reason] ?? u.reason}`).join('; ')}
-          {student.ineligible.length > 8 && `; and ${student.ineligible.length - 8} more`}
-        </div>
+      {notPredicted.size > 0 && (
+        <li>
+          <strong>Still owed but not predicted:</strong>
+          <ul style={{ margin: '2px 0 0', paddingLeft: 18 }}>
+            {[...notPredicted].map(([reason, codes]) => (
+              <li key={reason}>
+                {reason.charAt(0).toUpperCase() + reason.slice(1)}: {codes.join(', ')}
+              </li>
+            ))}
+          </ul>
+        </li>
       )}
-      {student.mappingWarnings.length > 0 && (
-        <div className={styles.muted}>Assumed: {student.mappingWarnings.join('; ')}</div>
-      )}
-      <details className={styles.rawToggle}>
-        <summary>Raw data</summary>
-        <pre className={styles.previewPre}>{JSON.stringify(student, null, 2)}</pre>
-      </details>
-    </div>
+    </ul>
   );
 }
 

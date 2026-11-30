@@ -129,7 +129,12 @@ export interface PreviewSummary {
      * label just cannot be a single category.
      */
      category: ElectiveExpectation['category'] | 'mixed';
+    /** Always prescribedSeats + freeSeats. */
     expectedSeats: number;
+    /** Shares from students who must pick from a prescribed pool, so they count toward graduating. */
+    prescribedSeats: number;
+    /** Shares from students filling a free elective slot, the part a HoD could ask to switch. */
+    freeSeats: number;
     popularity: number;
   }>;
   /** Elective seats owed with no eligible pool unit to place them on, across the batch. */
@@ -243,22 +248,19 @@ function sumElectiveSeats(students: StudentPreview[]): PreviewSummary['electiveS
   // Categories are collected rather than overwritten. A unit is a prescribed elective in one major and a
   // free elective in another, so taking the first student's label would put an arbitrary one on screen:
   // COS10022 read as "prescribed" or "freeElective" depending only on whose record came through first.
-  const totals = new Map<string, { categories: Set<ElectiveExpectation['category']>; expectedSeats: number; popularity: number }>();
+  const totals = new Map<string, { categories: Set<ElectiveExpectation['category']>; prescribedSeats: number; freeSeats: number; popularity: number }>();
 
   for (const student of students) {
     for (const expectation of student.electives) {
-      const existing = totals.get(expectation.code);
-      if (existing) {
-        existing.expectedSeats += expectation.expectedSeats;
-        existing.categories.add(expectation.category);
-      } else {
-        totals.set(expectation.code, {
-          categories: new Set([expectation.category]),
-          expectedSeats: expectation.expectedSeats,
-          // A batch-wide count, so it is the same figure on every student's copy.
-          popularity: expectation.popularity,
-        });
+      let totalled = totals.get(expectation.code);
+      if (!totalled) {
+        // popularity is a batch-wide count, so it is the same figure on every student's copy.
+        totalled = { categories: new Set(), prescribedSeats: 0, freeSeats: 0, popularity: expectation.popularity };
+        totals.set(expectation.code, totalled);
       }
+      totalled.categories.add(expectation.category);
+      if (expectation.category === 'prescribed') totalled.prescribedSeats += expectation.expectedSeats;
+      else totalled.freeSeats += expectation.expectedSeats;
     }
   }
 
@@ -266,7 +268,9 @@ function sumElectiveSeats(students: StudentPreview[]): PreviewSummary['electiveS
     .map(([code, totalled]) => ({
       code,
       category: totalled.categories.size === 1 ? [...totalled.categories][0] : ('mixed' as const),
-      expectedSeats: totalled.expectedSeats,
+      expectedSeats: totalled.prescribedSeats + totalled.freeSeats,
+      prescribedSeats: totalled.prescribedSeats,
+      freeSeats: totalled.freeSeats,
       popularity: totalled.popularity,
     }))
     .sort((a, b) => b.expectedSeats - a.expectedSeats || a.code.localeCompare(b.code));

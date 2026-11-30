@@ -49,8 +49,8 @@ describe('describeAcademicNow', () => {
   // semester each intake is in rather than showing one calendar semester number.
   test('labels say which semester each intake is in', () => {
     expect(formatTerm({ year: 2026, semester: 2 })).toBe('Aug/Sept 2026');
-    expect(cohortNote(1)).toBe('Semester 1 for Feb/Mar intakes, Semester 2 for Aug/Sept intakes');
-    expect(cohortNote(2)).toBe('Semester 1 for Aug/Sept intakes, Semester 2 for Feb/Mar intakes');
+    expect(cohortNote(1)).toBe('Feb/Mar Semester 1, Aug/Sept Semester 2');
+    expect(cohortNote(2)).toBe('Aug/Sept Semester 1, Feb/Mar Semester 2');
     expect(formatIntake(2024, 2)).toBe('Aug/Sept 2024 intake');
   });
 

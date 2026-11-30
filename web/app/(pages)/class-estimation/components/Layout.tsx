@@ -17,7 +17,7 @@ interface StepProps {
   number: number;
   title: string;
   /** One plain sentence on what this step does, for someone who has not used the page before. */
-  explainer: string;
+  explainer?: string;
   /** Shown instead of the body when the step is folded. */
   summary?: ReactNode;
   folded?: boolean;
@@ -35,7 +35,7 @@ export function Step({ id, number, title, explainer, summary, folded, onToggle, 
         <span className={`${styles.stepNumber} ${done ? styles.stepDone : ''}`}>{done ? '✓' : number}</span>
         <div className={styles.stepTitles}>
           <h2 className={styles.stepTitle}>{title}</h2>
-          {folded && summary ? <div className={styles.stepSummary}>{summary}</div> : <p className={styles.stepExplainer}>{explainer}</p>}
+          {folded && summary ? <div className={styles.stepSummary}>{summary}</div> : (explainer && <p className={styles.stepExplainer}>{explainer}</p>)}
         </div>
         {onToggle && (
           <button type="button" className={styles.stepToggle} onClick={onToggle}>

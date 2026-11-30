@@ -76,14 +76,13 @@ function pickPlanners(
   const semester = chosen[0].semester;
 
   warnings.push(
-    `No planner is loaded for the ${formatIntake(targetYear, targetTerm)}, so new-student units were read `
-    + `from the ${formatIntake(latestYear, semester)} instead. A curriculum change since then would make `
-    + `this wrong.`,
+    `No planner loaded for ${formatIntake(targetYear, targetTerm)}. New-student units read from `
+    + `${formatIntake(latestYear, semester)} planner. Can be inaccurate if there is a curriculum change.`,
   );
   if (sameSemester.length === 0) {
     warnings.push(
-      `No planner is loaded for any ${targetTerm === 1 ? 'Feb/Mar' : 'Aug/Sept'} intake either, so the units come `
-      + `from a ${semester === 1 ? 'Feb/Mar' : 'Aug/Sept'} intake, whose first semester may differ.`,
+      `No ${targetTerm === 1 ? 'Feb/Mar' : 'Aug/Sept'} intake planner loaded either. Units read from a `
+      + `${semester === 1 ? 'Feb/Mar' : 'Aug/Sept'} intake planner, whose first semester may differ.`,
     );
   }
 
