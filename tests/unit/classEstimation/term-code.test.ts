@@ -10,6 +10,7 @@ import {
   compareTerms,
   earliestTerm,
   earliestSemesterTerm,
+  intakeFromTermCodes,
 } from '@core/services/classEstimation/termCode';
 
 describe('parseTermCode', () => {
@@ -95,5 +96,26 @@ describe('earliestSemesterTerm', () => {
 
   test('returns null when nothing can be read', () => {
     expect(earliestSemesterTerm(['rubbish'])).toBeNull();
+  });
+});
+
+describe('intakeFromTermCodes', () => {
+  // The month decides the intake. The suffix is the student's own semester, so it cannot.
+  test.each([
+    [['2024_SEP_S1', '2025_FEB_S2'], { year: 2024, semester: 2, startedPreviousSeptember: false }],
+    [['2024_SEP_S2'], { year: 2024, semester: 2, startedPreviousSeptember: false }],
+    [['2024_FEB_S1', '2024_SEP_S2'], { year: 2024, semester: 1, startedPreviousSeptember: false }],
+    [['2024_MAR_S1'], { year: 2024, semester: 1, startedPreviousSeptember: false }],
+    // A Feb/Mar term labelled S2 is an Aug/Sept student's second semester: they started the September before.
+    [['2025_FEB_S2', '2025_SEP_S1'], { year: 2024, semester: 2, startedPreviousSeptember: true }],
+    // An earlier winter term is not an intake.
+    [['2024_JUN_WT', '2024_SEP_S1'], { year: 2024, semester: 2, startedPreviousSeptember: false }],
+  ])('%j gives %j', (codes, expected) => {
+    expect(intakeFromTermCodes(codes)).toEqual(expected);
+  });
+
+  test('returns null when no term can be read, so the caller keeps its own intake', () => {
+    expect(intakeFromTermCodes(['', null, undefined, 'not a term'])).toBeNull();
+    expect(intakeFromTermCodes([])).toBeNull();
   });
 });

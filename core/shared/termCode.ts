@@ -94,3 +94,25 @@ export function earliestSemesterTerm(rawCodes: ReadonlyArray<string | null | und
   const semesterOnly = rawCodes.filter((raw) => parseTermCode(raw)?.kind === 'semester');
   return earliestTerm(semesterOnly) ?? earliestTerm(rawCodes);
 }
+
+export interface TermCodeIntake {
+  year: number;
+  /** Calendar intake semester: 1 = Feb/Mar, 2 = Aug/Sept. */
+  semester: 1 | 2;
+  /** The first term is a Feb/Mar term labelled S2, so the student started the September before it. */
+  startedPreviousSeptember: boolean;
+}
+
+/**
+ * The intake a transcript's term codes point to, or null when none can be read. The month decides it, not the
+ * S1/S2 suffix, which can count from the student's own intake: 2024_SEP_S1 and 2024_SEP_S2 are both an
+ * Aug/Sept 2024 start. A first term of FEB_S2 is an Aug/Sept student's second semester, so their intake is
+ * the previous September and their first semester is missing from the transcript.
+ */
+export function intakeFromTermCodes(rawCodes: ReadonlyArray<string | null | undefined>): TermCodeIntake | null {
+  const first = earliestSemesterTerm(rawCodes);
+  if (!first) return null;
+  const semester: 1 | 2 = first.month >= 7 ? 2 : 1;
+  if (first.period === 'S2' && semester === 1) return { year: first.year - 1, semester: 2, startedPreviousSeptember: true };
+  return { year: first.year, semester, startedPreviousSeptember: false };
+}
