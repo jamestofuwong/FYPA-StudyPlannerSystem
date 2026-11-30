@@ -44,6 +44,8 @@ type RunUnit = {
   fromNamedPicks: number;
   fromElectives: number;
   fromNewIntake: number;
+  /** Free-elective shares. Missing on runs saved before it was recorded. */
+  fromFreeElectives?: number;
   projected: number;
   headcount: number;
 };
@@ -110,17 +112,6 @@ export default function ClassEstimationReportPage() {
       });
   }, [loadRun]);
 
-  // The bars in the table are drawn against the largest class, so the biggest units stand out at a glance.
-  const largestClass = Math.max(1, ...(run?.units.map((unit) => unit.headcount) ?? []));
-
-  // What the figure is mostly made of, which is the difference between a class that will run and one that
-  // might. Compulsory units are certain; elective-heavy ones are a spread across options.
-  const describeBasis = (unit: RunUnit): string => {
-    if (unit.fromNewIntake > 0 && unit.fromNamedPicks === 0 && unit.fromElectives === 0) return 'New students';
-    if (unit.fromElectives > unit.fromNamedPicks + unit.fromNewIntake) return 'Mostly elective choice';
-    if (unit.fromElectives > 0) return 'Required, some elective';
-    return 'Required';
-  };
 
   return (
     <div className={styles.panel} ref={rootRef}>
@@ -250,9 +241,7 @@ export default function ClassEstimationReportPage() {
               ))}
             </dl>
           </div>
-
           {/* Side by side on a wide screen, the guide beside the figures it explains; stacked when narrow. */}
-          <div className={styles.columns}>
           {/* The figures. One row per unit, largest first, no internal vocabulary. Paged, so a course with
               hundreds of units takes the same space as one with twenty. */}
           <div className={styles.card}>
@@ -277,24 +266,23 @@ export default function ClassEstimationReportPage() {
                   sortValue: (unit) => unit.unitCode,
                 },
                 {
-                  key: 'students', label: 'Students', width: 'minmax(180px, 1.6fr)',
+                  key: 'students', label: 'Students', width: '130px', align: 'right',
                   sortValue: (unit) => unit.projected,
-                  // A bar against the largest class, so the big units stand out without reading every number.
                   render: (unit) => (unit.headcount === 0
-                    ? <span className={styles.notRunning}>0 · not expected to run</span>
-                    : (
-                      <span className={styles.countCell}>
-                        <span className={styles.count}>{unit.headcount.toLocaleString()}</span>
-                        <span className={styles.bar}>
-                          <span className={styles.barFill} style={{ width: `${(unit.headcount / largestClass) * 100}%` }} />
-                        </span>
-                      </span>
-                    )),
+                    ? <span className={styles.notRunning}>0 · not offered</span>
+                    : <span className={styles.count}>{unit.headcount.toLocaleString()}</span>),
                 },
                 {
-                  key: 'basis', label: 'Made up of', width: 'minmax(150px, 1fr)',
-                  render: (unit) => <span className={styles.basis}>{describeBasis(unit)}</span>,
-                  sortValue: (unit) => describeBasis(unit),
+                  // The seats a HoD could trim: students taking it as a free elective, who could take another unit.
+                  // After the returning rate, like Students. Blank when there are none.
+                  key: 'optional', label: 'Optional', width: '110px', align: 'right',
+                  hint: 'Students taking this as a free elective, who could take another unit if the class is full.',
+                  render: (unit) => {
+                    if (unit.fromFreeElectives === undefined) return <span className={styles.notRunning}>–</span>;
+                    const optional = Math.round(unit.fromFreeElectives * run.retentionRate);
+                    return optional > 0 ? <span className={styles.count}>{optional.toLocaleString()}</span> : '';
+                  },
+                  sortValue: (unit) => unit.fromFreeElectives ?? -1,
                 },
               ]}
               empty="This estimate has no units."
@@ -302,33 +290,12 @@ export default function ClassEstimationReportPage() {
 
             <p className={styles.hintText} style={{ marginTop: 10 }}>
               <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
+              Use these figures to plan staff and rooms, then check them against the first week&apos;s real enrolments.
+            </p>
+            <p className={styles.hintText} style={{ marginTop: 4 }}>
+              <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
               Download the Excel file for the full breakdown and assumptions.
             </p>
-          </div>
-
-          <div className={`${styles.card} ${styles.guide}`}>
-            <div className={styles.sectionTitle}>How to read this</div>
-            <div className={styles.assumptions}>
-              <div>
-                <strong>Required</strong>: the student&apos;s planner says they still owe the unit, so they
-                should take it when it next runs. These are the firmest figures.
-              </div>
-              <div>
-                <strong>Mostly elective choice</strong>: most of the figure comes from students who may pick
-                this unit as an elective. Each of them adds a share to every elective open to them, because
-                elective picks are unpredictable.
-              </div>
-              <div>
-                <strong>New students</strong>: the new student count, entered manually. They are placed on the
-                shared units every first-semester student takes.
-              </div>
-              <div style={{ padding: '8px 10px', borderRadius: 4, background: 'rgba(var(--tint-blue, 36, 89, 168), 0.12)', border: '1px solid rgba(var(--tint-blue, 36, 89, 168), 0.35)', color: 'var(--text-primary)' }}>
-                <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
-                Use these figures to plan staff and rooms, then check them against the first week&apos;s
-                real enrolments.
-              </div>
-            </div>
-          </div>
           </div>
         </>
       )}

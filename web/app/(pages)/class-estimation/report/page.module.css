@@ -6,52 +6,6 @@
   padding: 20px 24px 40px;
 }
 
-/* The unit table and the reading guide: side by side when there is room, stacked when there is not. */
-.columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-}
-
-@media (min-width: 1200px) {
-  .columns {
-    grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
-  }
-
-  /* The guide stays in view while the table is scrolled. */
-  .guide {
-    position: sticky;
-    top: 0;
-  }
-}
-
-.columns > .card {
-  margin-bottom: 0;
-}
-
-.countCell {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-}
-
-.bar {
-  flex: 1;
-  height: 6px;
-  border-radius: var(--radius-sm, 3px);
-  background: var(--surface-bg);
-  overflow: hidden;
-}
-
-.barFill {
-  display: block;
-  height: 100%;
-  border-radius: var(--radius-sm, 3px);
-  background: var(--interactive, var(--accent-blue));
-}
-
 .header {
   /* Title, subtitle, then the button to the other view, stacked. Both class estimation pages lay their
      header out the same way, so the button is always in the same place whatever the window width. */
@@ -225,14 +179,6 @@
   color: var(--text-muted);
 }
 
-.assumptions {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: var(--text-body-sm, 12px);
-  line-height: 1.55;
-  color: var(--text-secondary);
-}
 
 /* ── The figures by unit ──────────────────────────────────────────────────── */
 
@@ -292,9 +238,6 @@
 }
 
 .count {
-  /* A fixed width so every bar starts at the same point and the bars compare like for like. */
-  flex-shrink: 0;
-  min-width: 48px;
   text-align: right;
   font-size: var(--text-title, 16px);
   font-weight: 600;
@@ -306,11 +249,6 @@
   font-weight: 400;
   color: var(--accent-orange);
   margin-left: 6px;
-}
-
-.basis {
-  font-size: var(--text-body-sm, 12px);
-  color: var(--text-muted);
 }
 
 /* A unit's name beside its code, quieter than the code. */
@@ -379,23 +317,8 @@
 @media (max-width: 1100px) {
   :global(html[data-design='meadow']) .figures { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 }
-:global(html[data-design='meadow']) .assumptions { gap: 8px; font-size: 14px; line-height: 1.6; color: var(--text-muted); }
 :global(html[data-design='meadow']) .hintText { font-size: 13px; }
 
-:global(html[data-design='meadow']) .columns { gap: 20px; }
-:global(html[data-design='meadow']) .guide {
-  background: var(--surface-bg);
-  border-color: transparent;
-  box-shadow: none;
-}
-:global(html[data-design='meadow']) .guide .sectionTitle { font-size: 18px; margin-bottom: 12px; }
-:global(html[data-design='meadow']) .guide .assumptions { color: var(--text-secondary); }
-@media (min-width: 1200px) {
-  :global(html[data-design='meadow']) .guide { top: 16px; }
-}
 :global(html[data-design='meadow']) .code { font-family: var(--font-sans); font-weight: 600; }
 :global(html[data-design='meadow']) .count { font-family: var(--font-display); font-size: 18px; }
-:global(html[data-design='meadow']) .bar { height: 8px; border-radius: 999px; }
-:global(html[data-design='meadow']) .barFill { border-radius: 999px; }
-:global(html[data-design='meadow']) .basis { font-size: 13px; }
 :global(html[data-design='meadow']) .notRunning { font-size: 13px; }
