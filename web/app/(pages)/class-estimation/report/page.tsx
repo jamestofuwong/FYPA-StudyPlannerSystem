@@ -17,7 +17,8 @@ import { DataTable } from '../components/DataTable';
 import { PageHeader, StateCard } from '../../../../components/common/MeadowBits';
 import UnitLink from '../../../../components/common/UnitLink';
 import { useDesign } from '../../../../styles/themeProvider';
-import { ArrowLeft, ChartColumn, Download } from 'lucide-react';
+import { ArrowLeft, ChartColumn, Download, Info } from 'lucide-react';
+import { formatTerm } from '../../../../../core/services/classEstimation/academicCalendar';
 
 type SavedRun = {
   id: string;
@@ -51,12 +52,16 @@ type SavedRunDetail = SavedRun & { units: RunUnit[] };
 
 /** Plain descriptions. The estimator page names the source in its own vocabulary; this one does not. */
 const SOURCE_LABELS: Record<string, string> = {
-  portal: 'Read from the student portal',
-  import: 'Imported from DPA files',
-  mock: 'Generated test data, not real students',
+  portal: 'Portal',
+  import: 'Manual import',
+  mock: 'Test data (not real students)',
   mixed: 'More than one source',
   none: 'No students',
 };
+
+/** A saved run's term by month, e.g. "Feb/Mar 2027", the same as the estimator page. */
+const termOf = (run: { targetYear: number; targetSemester: number }) =>
+  formatTerm({ year: run.targetYear, semester: run.targetSemester === 2 ? 2 : 1 });
 
 /** Cuts a long label down for places that cannot wrap it, such as a dropdown option. */
 function shorten(text: string, max: number): string {
@@ -123,9 +128,6 @@ export default function ClassEstimationReportPage() {
       {isMeadow && (
         <PageHeader
           title="Class size estimate"
-          description={run
-            ? `How many students to expect in each unit in semester ${run.targetSemester} of ${run.targetYear}.`
-            : 'How many students to expect in each unit next semester.'}
           actions={<Link href="/class-estimation" className={styles.backLink}><ArrowLeft aria-hidden="true" />Back to the estimator</Link>}
         />
       )}
@@ -143,11 +145,6 @@ export default function ClassEstimationReportPage() {
       <div className={styles.header}>
         <div>
           <h1 className={styles.title}>Class Size Estimate</h1>
-          <p className={styles.subtitle}>
-            {run
-              ? `How many students to expect in each unit in semester ${run.targetSemester} of ${run.targetYear}`
-              : 'How many students to expect in each unit next semester'}
-          </p>
         </div>
         <Link href="/class-estimation" className={styles.backLink}>← Estimator</Link>
       </div>
@@ -179,7 +176,7 @@ export default function ClassEstimationReportPage() {
             <div className={styles.metaTop}>
               <div>
                 <div className={styles.sectionTitle}>
-                  {run.course ? `${run.course} · ` : ''}Semester {run.targetSemester}, {run.targetYear}
+                  {run.course ? `${run.course} · ` : ''}{termOf(run)}
                 </div>
                 <div className={styles.metaWhen}>
                   {run.label ? `${run.label} · ` : ''}
@@ -199,7 +196,7 @@ export default function ClassEstimationReportPage() {
                         {new Date(option.createdAt).toLocaleDateString()}
                         {option.course ? ` · ${option.course.replace(/^Bachelor of\s+/i, '')}` : ''}
                         {option.label ? ` · ${shorten(option.label, 40)}` : ''}
-                        {` · S${option.targetSemester} ${option.targetYear}`}
+                        {` · ${termOf(option)}`}
                       </option>
                     ))}
                   </select>
@@ -226,7 +223,7 @@ export default function ClassEstimationReportPage() {
               </div>
               <div className={styles.figure}>
                 <span className={styles.figureValue}>{run.newIntake.toLocaleString()}</span>
-                <span className={styles.figureLabel}>New students assumed</span>
+                <span className={styles.figureLabel}>New students</span>
               </div>
               <div className={styles.figure}>
                 <span className={styles.figureValue}>{(run.retentionRate * 100).toFixed(0)}%</span>
@@ -234,26 +231,24 @@ export default function ClassEstimationReportPage() {
               </div>
             </div>
 
-            <div className={styles.assumptions}>
-              <div>
-                Based on {run.studentCount.toLocaleString()} current students, of whom{' '}
-                {(100 - run.retentionRate * 100).toFixed(0)}% are assumed not to return, plus{' '}
-                {run.newIntake.toLocaleString()} new students. Each student is expected to take up to{' '}
-                {run.loadCap} units.
-              </div>
-              <div>
-                {SOURCE_LABELS[run.source] ?? run.source}
-                {run.course
-                  ? `, worked out to be ${run.course} students from the units on their transcripts.`
-                  : '. This estimate was saved before the course was recorded.'}
-              </div>
-              {run.commonCoreCount > 0 && (
-                <div>
-                  {run.commonCoreCount.toLocaleString()} students are early enough in the course that their
-                  major cannot be told apart yet, so only the units every major shares are counted for them.
+            {/* Label and value in two aligned columns, so each figure can be read at a glance. */}
+            <dl style={{ display: 'grid', gridTemplateColumns: 'max-content auto', gap: '6px 24px', margin: 0, fontSize: 'var(--text-body-sm, 12px)' }}>
+              {([
+                ['Total students', run.studentCount.toLocaleString()],
+                ['Assumed to return', `${(run.retentionRate * 100).toFixed(0)}%`],
+                ['New students', run.newIntake.toLocaleString()],
+                ['Imported from', SOURCE_LABELS[run.source] ?? run.source],
+                ['Units per student', `up to ${run.loadCap}`],
+                ...(run.commonCoreCount > 0
+                  ? [['Major not known yet', `${run.commonCoreCount.toLocaleString()} (shared units counted)`]]
+                  : []),
+              ] as Array<[string, string]>).map(([label, value]) => (
+                <div key={label} style={{ display: 'contents' }}>
+                  <dt style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{label}</dt>
+                  <dd style={{ margin: 0, color: 'var(--text-secondary)' }}>{value}</dd>
                 </div>
-              )}
-            </div>
+              ))}
+            </dl>
           </div>
 
           {/* Side by side on a wide screen, the guide beside the figures it explains; stacked when narrow. */}
@@ -306,8 +301,8 @@ export default function ClassEstimationReportPage() {
             />
 
             <p className={styles.hintText} style={{ marginTop: 10 }}>
-              Each unit is worked out on its own and rounded at the end, so the column may not add up to the
-              total exactly. The Excel download carries the full breakdown and the assumptions behind it.
+              <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
+              Download the Excel file for the full breakdown and assumptions.
             </p>
           </div>
 
@@ -315,22 +310,22 @@ export default function ClassEstimationReportPage() {
             <div className={styles.sectionTitle}>How to read this</div>
             <div className={styles.assumptions}>
               <div>
-                <strong>Required</strong> means the student&apos;s planner says they still owe the unit, so
-                they are expected to take it when it next runs. These figures are the firmest.
+                <strong>Required</strong>: the student&apos;s planner says they still owe the unit, so they
+                should take it when it next runs. These are the firmest figures.
               </div>
               <div>
-                <strong>Mostly elective choice</strong> means the figure comes from students spread across
-                the electives they could pick. Nobody can say which one a given student will choose, so each
-                student contributes a share to every option open to them. Individual units are rough; the
-                total across a pool is the reliable part.
+                <strong>Mostly elective choice</strong>: most of the figure comes from students who may pick
+                this unit as an elective. Each of them adds a share to every elective open to them, because
+                elective picks are unpredictable.
               </div>
               <div>
-                <strong>New students</strong> are the intake figure entered by hand, placed on the units every
-                first-semester student takes.
+                <strong>New students</strong>: the new student count, entered manually. They are placed on the
+                shared units every first-semester student takes.
               </div>
-              <div>
-                This is an estimate, not a roll. It is built to be close enough to plan staffing and rooms
-                against, and it is worth checking against the first week&apos;s real enrolments.
+              <div style={{ padding: '8px 10px', borderRadius: 4, background: 'rgba(var(--tint-blue, 36, 89, 168), 0.12)', border: '1px solid rgba(var(--tint-blue, 36, 89, 168), 0.35)', color: 'var(--text-primary)' }}>
+                <Info size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6, color: 'var(--interactive, var(--accent-blue, #2563eb))' }} />
+                Use these figures to plan staff and rooms, then check them against the first week&apos;s
+                real enrolments.
               </div>
             </div>
           </div>
