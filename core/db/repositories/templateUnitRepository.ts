@@ -66,6 +66,18 @@ export async function updateTemplateUnitDetails(id: string, plannerTemplateId: s
         if (!templateUnit) throw new Error("Template unit not found");
 
         const unitId = templateUnit.unit_id;
+        let linkedUnitId = unitId;
+        if (!unitId && data.unit_code?.trim() && data.unit_code.trim() !== "-") {
+            const code = data.unit_code.trim().toUpperCase();
+            const unit = await tx.unit.findUnique({ where: { unit_code: code }, select: { id: true } });
+            if (!unit) throw new Error(`Unit ${code} was not found. Add it to Units first.`);
+            const existing = await tx.templateUnit.findFirst({
+                where: { planner_template_id: plannerTemplateId, unit_id: unit.id },
+                select: { id: true },
+            });
+            if (existing) throw new Error("This unit is already in the planner.");
+            linkedUnitId = unit.id;
+        }
         if (unitId) {
             await tx.unit.update({
                 where: { id: unitId },
@@ -117,6 +129,7 @@ export async function updateTemplateUnitDetails(id: string, plannerTemplateId: s
         return tx.templateUnit.update({
             where: { id },
             data: {
+                ...(linkedUnitId !== unitId ? { unit_id: linkedUnitId } : {}),
                 ...(data.category ? { category: data.category as any } : {}),
                 ...(data.year_level != null ? { year_level: data.year_level } : {}),
                 ...(data.semester != null ? { semester: data.semester } : {}),
