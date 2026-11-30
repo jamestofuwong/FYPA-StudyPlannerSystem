@@ -216,7 +216,7 @@ describe('runEstimationPreview', () => {
     expect(s.picked.map((u) => u.code)).not.toContain('POOL1');
 
     expect(summary.electiveSeatsByUnit).toEqual([
-      { code: 'POOL1', category: 'prescribed', expectedSeats: 1, popularity: 0 },
+      { code: 'POOL1', category: 'prescribed', expectedSeats: 1, prescribedSeats: 1, freeSeats: 0, popularity: 0 },
     ]);
     expect(summary.electiveSeatsUnplaced).toBe(0);
   });
@@ -231,6 +231,31 @@ describe('runEstimationPreview', () => {
 
     const pool1 = summary.electiveSeatsByUnit.find((u) => u.code === 'POOL1');
     expect(pool1?.expectedSeats).toBeCloseTo(3, 10);
+  });
+
+  // The Electives tab splits each unit's figure into Prescribed and Free, and those must reconcile with the
+  // Enrolment tab: Free is the Optional column there, and the two always add up to Expected.
+  test('elective seats split into prescribed and free, matching the enrolment figures', async () => {
+    // FREE1 without its unmet prerequisite, so each student fills one prescribed (POOL1) and one free slot.
+    const planner = plannerFixture();
+    planner.units = planner.units.map((u) => (u.unit.unit_code === 'FREE1' ? { ...u, unit: dbUnit('FREE1', [1, 2]) } : u));
+    getPlannerById.mockResolvedValue(planner as never);
+    getAllPlannersWithUnits.mockResolvedValue([planner] as never);
+
+    const { summary } = await runEstimationPreview(
+      [record('S1', scrapedStudent()), record('S2', scrapedStudent()), record('S3', scrapedStudent())],
+      { targetTerm: 1, targetYear: 2027, loadCap: 4, retentionRate: 1, newIntakeCount: 0 },
+    );
+
+    const byCode = (code: string) => summary.electiveSeatsByUnit.find((u) => u.code === code)!;
+    expect(byCode('POOL1')).toMatchObject({ prescribedSeats: 3, freeSeats: 0 });
+    expect(byCode('FREE1')).toMatchObject({ prescribedSeats: 0, freeSeats: 3 });
+    for (const unit of summary.electiveSeatsByUnit) {
+      expect(unit.prescribedSeats + unit.freeSeats).toBeCloseTo(unit.expectedSeats, 10);
+      const enrolment = summary.projectedByUnit.find((u) => u.code === unit.code)!;
+      expect(enrolment.fromFreeElectives).toBeCloseTo(unit.freeSeats, 10);
+      expect(enrolment.fromElectives).toBeCloseTo(unit.expectedSeats, 10);
+    }
   });
 
   // Popularity comes from what this batch has already passed, since there is no historical data to use.

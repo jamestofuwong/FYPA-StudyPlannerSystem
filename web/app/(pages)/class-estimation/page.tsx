@@ -145,12 +145,6 @@ const SOURCE_NAMES: Record<string, string> = {
   mixed: 'several sources',
 };
 
-const ELECTIVE_TYPE: Record<string, string> = {
-  prescribed: 'Prescribed',
-  freeElective: 'Free',
-  mixed: 'Both',
-};
-
 /**
  * What the page was showing, kept so leaving for the Head of Department view and coming back does not throw
  * the last run away. Next.js unmounts a page on navigation, and every useState below goes with it.
@@ -1025,8 +1019,9 @@ export default function ClassEstimationPage() {
                   initialSort={{ key: 'expected', direction: 'desc' }}
                   columns={[
                     { key: 'code', label: 'Unit', width: 'minmax(220px, 2.2fr)', render: (unit) => <UnitName code={unit.code} names={s.unitNames} />, sortValue: (unit) => unit.code },
-                    { key: 'type', label: 'Type', width: '110px', render: (unit) => ELECTIVE_TYPE[unit.category] ?? unit.category, sortValue: (unit) => unit.category },
                     { key: 'popularity', label: 'Taken by', hint: 'Current students who have already passed this unit, which is what the shares are weighted by', width: '90px', align: 'right', render: (unit) => unit.popularity, sortValue: (unit) => unit.popularity },
+                    { key: 'prescribed', label: 'Prescribed (needed)', hint: 'Shares from students who must pick an elective from this pool to graduate. Counted in Needed to graduate on the Enrolment tab.', width: '120px', align: 'right', render: (unit) => seats(unit.prescribedSeats), sortValue: (unit) => unit.prescribedSeats },
+                    { key: 'free', label: 'Free (optional)', hint: 'Shares from students filling a free elective slot, who could take another unit. Counted in Optional on the Enrolment tab.', width: '110px', align: 'right', render: (unit) => seats(unit.freeSeats), sortValue: (unit) => unit.freeSeats },
                     { key: 'expected', label: 'Expected', width: '90px', align: 'right', render: (unit) => <strong className={styles.headcount}>{unit.expectedSeats.toFixed(1)}</strong>, sortValue: (unit) => unit.expectedSeats },
                   ]}
                   empty="No student has elective places to fill next semester."
