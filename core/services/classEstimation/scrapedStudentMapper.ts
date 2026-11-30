@@ -10,7 +10,7 @@
 import type { CourseType, RawStudentInput } from '../../shared/types/matching';
 import type { ScrapedStudent } from '../../shared/types/student';
 import { getCompletedUnitCodes } from '../../shared/constants/grades';
-import { earliestSemesterTerm } from './termCode';
+import { intakeFromTermCodes } from './termCode';
 import { DEFAULT_CLASS_ESTIMATION_CONFIG, type ClassEstimationConfig } from '../../shared/types/classEstimation';
 
 export interface MappedRawStudentInput {
@@ -62,23 +62,18 @@ export function mapScrapedStudentToRawInput(
   // Intake is read from the Term column first. A code like "2024_FEB_S1" states the year and teaching
   // period outright, while enrollmentDate arrives as an ambiguous DD/MM/YYYY that has already needed one
   // round of parsing fixes, and can also reflect a re-enrolment rather than the original intake.
-  // earliestSemesterTerm ignores an earlier short term, so a winter unit taken before a student's first
+  // The earliest semester term is used, which ignores an earlier short term, so a winter unit taken before a student's first
   // semester doesn't read as a "winter intake", which no planner has.
-  const firstTerm = earliestSemesterTerm((scraped.courseList ?? []).map((row) => row?.term));
+  // The month decides the intake, not the S1/S2 suffix (see intakeFromTermCodes): 2024_SEP_S1 must land on an
+  // Aug/Sept 2024 planner. The dashboard's manual import reads the intake the same way.
+  const termIntake = intakeFromTermCodes((scraped.courseList ?? []).map((row) => row?.term));
 
   let intakeYear: number;
   let intakeSemester: 1 | 2;
-  if (firstTerm) {
-    // The month decides the intake, not the S1/S2 suffix, which can count from the student's own intake:
-    // 2024_SEP_S1 is an Aug/Sept 2024 start and must land on an Aug/Sept 2024 planner, as must 2024_SEP_S2.
-    // A short term only reaches here when the transcript has nothing else, and its month is still the guide.
-    intakeYear = firstTerm.year;
-    intakeSemester = deriveSemesterFromMonth(firstTerm.month);
-    if (firstTerm.period === 'S2' && intakeSemester === 1) {
-      // Feb/Mar is never calendar S2, so this is an Aug/Sept student's own second semester: they started the
-      // September before, and their first semester is not on the transcript.
-      intakeYear -= 1;
-      intakeSemester = 2;
+  if (termIntake) {
+    intakeYear = termIntake.year;
+    intakeSemester = termIntake.semester;
+    if (termIntake.startedPreviousSeptember) {
       warnings.push('intake read as the previous September: the first term on the transcript is a Feb/Mar term labelled S2, so the first semester is missing from it');
     }
   } else {

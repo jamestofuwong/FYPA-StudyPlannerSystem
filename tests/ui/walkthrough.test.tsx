@@ -255,10 +255,10 @@ describe('the walkthrough card', () => {
     const first = mount(); begin();
     fireEvent.click(screen.getByTestId('tour-next'));
     fireEvent.click(screen.getByTestId('tour-next'));
-    expect(screen.getByRole('dialog').textContent).toContain('Set the intake');
+    expect(screen.getByRole('dialog').textContent).toContain('Check the intake');
     first.unmount();
     mount();
-    expect(screen.getByRole('dialog').textContent).toContain('Set the intake');
+    expect(screen.getByRole('dialog').textContent).toContain('Check the intake');
   });
 
   test('the card is a labelled dialog that does not block the page', () => {
